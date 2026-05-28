@@ -1,0 +1,2482 @@
+import React, { useState, useEffect, useRef, createContext, useContext } from 'react';
+import { Printer, User, Users, GraduationCap, Briefcase, Languages, Star, Phone, FileSignature, Save, CheckCircle2, AlertCircle, Info, Send, Search, ArrowLeft, ClipboardList, BarChart3, Clock, UserCheck, DownloadCloud, UploadCloud, FileSpreadsheet, Settings, Plus, Trash2, Edit3, Image as ImageIcon, Building2 } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, collection, getDocs, updateDoc } from 'firebase/firestore';
+
+// Safe Firebase Initialization
+let app, auth, db;
+try {
+  let firebaseConfig = {};
+  if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+    firebaseConfig = JSON.parse(__firebase_config);
+  }
+  app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = getFirestore(app);
+} catch (error) {
+  console.error("Firebase init error:", error);
+}
+
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// ==========================================
+// Error Boundary (เกราะป้องกันแอปแครช)
+// ==========================================
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMsg: error.toString() };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 p-10 font-sans">
+          <AlertCircle size={64} className="text-red-600 mb-4" />
+          <h2 className="text-2xl text-gray-800 font-bold mb-2">พบข้อผิดพลาดในระบบ</h2>
+          <p className="text-gray-600 bg-white p-4 rounded border border-gray-300 w-full max-w-2xl overflow-auto text-sm">{this.state.errorMsg}</p>
+          <button className="mt-6 px-6 py-2 bg-red-800 text-white rounded-lg font-bold shadow hover:bg-red-900 cursor-pointer" onClick={() => window.location.reload()}>รีเฟรชหน้าเว็บ</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// ==========================================
+// Context & Components
+// ==========================================
+const PdfContext = createContext({ isPdfMode: false, pdfData: {} });
+const SettingsContext = createContext({ positions: [], departments: [], companyProfile: {} });
+
+const PdfField = ({ name, type="text", placeholder="", className="", pdfClassName="" }) => {
+  const { isPdfMode, pdfData } = useContext(PdfContext);
+  if (isPdfMode) {
+    return <div className={`pdf-input-line ${pdfClassName}`}>{pdfData[name] || '\u00A0'}</div>;
+  }
+  return <input type={type} name={name} placeholder={placeholder} className={`outline-none disabled:opacity-100 disabled:bg-gray-100 disabled:text-black ${className}`} />;
+};
+
+const PdfRadio = ({ name, value, className="", pdfClassName="" }) => {
+  const { isPdfMode, pdfData } = useContext(PdfContext);
+  if (isPdfMode) {
+    const isChecked = pdfData[name] === value;
+    return (
+      <div className={`w-3.5 h-3.5 border border-black flex items-center justify-center rounded-full inline-block ${pdfClassName}`}>
+        {isChecked && <div className="w-1.5 h-1.5 bg-black rounded-full"></div>}
+      </div>
+    );
+  }
+  return <input type="radio" name={name} value={value} className={`cursor-pointer disabled:opacity-100 ${className}`} />;
+};
+
+const AppInput = ({ label, name, type = "text", placeholder = "", className = "", required = false }) => {
+  const { isPdfMode, pdfData } = useContext(PdfContext);
+  return (
+    <div className={`flex flex-col ${className}`}>
+      <label className={`${isPdfMode ? 'text-[11px] font-bold text-black mb-0.5' : 'text-sm font-semibold text-gray-700 mb-1.5'} flex items-center`}>
+        {label} {required && !isPdfMode && <span className="text-red-500 ml-1">*</span>}
+      </label>
+      {isPdfMode ? (
+        <div className="pdf-input-line">{pdfData[name] || '\u00A0'}</div>
+      ) : (
+        <PdfField 
+          type={type} 
+          name={name} 
+          placeholder={placeholder} 
+          className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800"
+        />
+      )}
+    </div>
+  );
+};
+
+const AppRadioGroup = ({ label, name, options, className = "" }) => {
+  const { isPdfMode } = useContext(PdfContext);
+  return (
+    <div className={`flex flex-col ${className}`}>
+      <label className={`${isPdfMode ? 'text-[11px] font-bold text-black mb-0.5' : 'text-sm font-semibold text-gray-700 mb-2'}`}>{label}</label>
+      <div className="flex flex-wrap gap-4">
+        {options.map((opt, idx) => (
+          <label key={idx} className="flex items-center space-x-1.5 cursor-pointer group">
+            <PdfRadio name={name} value={opt} className="w-4 h-4 text-red-800 accent-red-800" />
+            <span className={isPdfMode ? "text-[11px] text-black" : "text-sm text-gray-800 group-hover:text-red-800 transition-colors"}>{opt}</span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ==========================================
+// ระบบฐานข้อมูลที่อยู่ประเทศไทยอัตโนมัติ
+// ==========================================
+const ThaiAddressSection = () => {
+  const { isPdfMode, pdfData } = useContext(PdfContext);
+  const [db, setDb] = useState([]);
+  
+  const [prov, setProv] = useState("");
+  const [amp, setAmp] = useState("");
+  const [tam, setTam] = useState("");
+  const [zip, setZip] = useState("");
+
+  useEffect(() => {
+    fetch('https://raw.githubusercontent.com/earthchie/jquery.Thailand.js/master/jquery.Thailand.js/database/raw_database/raw_database.json')
+      .then(res => {
+        if (!res.ok) throw new Error('Network error');
+        return res.json();
+      })
+      .then(data => {
+        if (Array.isArray(data)) setDb(data);
+      })
+      .catch(e => {
+        console.error("Failed to load Thai address data, falling back to text inputs:", e);
+        setDb([]); 
+      });
+
+    const handleLoad = (e) => {
+      const data = e.detail;
+      setProv(data.province || "");
+      setAmp(data.district || "");
+      setTam(data.subDistrict || "");
+      setZip(data.zipcode || "");
+    };
+    window.addEventListener('formDataLoaded', handleLoad);
+    return () => window.removeEventListener('formDataLoaded', handleLoad);
+  }, []);
+
+  const provinces = [...new Set(db.map(item => item.province))].sort();
+  const amphures = prov ? [...new Set(db.filter(item => item.province === prov).map(item => item.amphoe))].sort() : [];
+  const tambons = amp ? [...new Set(db.filter(item => item.province === prov && item.amphoe === amp).map(item => item.district))].sort() : [];
+
+  const handleProvChange = (e) => {
+    setProv(e.target.value);
+    setAmp(""); setTam(""); setZip("");
+  };
+
+  const handleAmpChange = (e) => {
+    setAmp(e.target.value);
+    setTam(""); setZip("");
+  };
+
+  const handleTamChange = (e) => {
+    const val = e.target.value;
+    setTam(val);
+    const item = db.find(d => d.province === prov && d.amphoe === amp && d.district === val);
+    if (item) setZip(String(item.zipcode || ""));
+  };
+
+  const renderField = (label, name, value, onChange, options, isZip = false) => {
+    if (isPdfMode) {
+      return (
+        <div className="flex flex-col col-span-1 md:col-span-1">
+          <label className="text-[11px] font-bold text-black mb-0.5 block">{label}</label>
+          <div className="pdf-input-line">{pdfData[name] || '\u00A0'}</div>
+        </div>
+      );
+    }
+
+    const useTextInput = isZip || options.length === 0;
+
+    const handleTextChange = (e) => {
+      const val = e.target.value;
+      if (name === 'province') setProv(val);
+      else if (name === 'district') setAmp(val);
+      else if (name === 'subDistrict') setTam(val);
+      else if (name === 'zipcode') setZip(val);
+    };
+
+    return (
+      <div className="flex flex-col col-span-1 md:col-span-1">
+        <label className="text-sm font-semibold text-gray-700 mb-1.5 flex items-center">{label}</label>
+        {useTextInput ? (
+            <input 
+              type="text" 
+              name={name} 
+              defaultValue={value} 
+              onBlur={isZip ? (e) => setZip(e.target.value) : handleTextChange}
+              className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800 outline-none"
+            />
+        ) : (
+            <select 
+              name={name} 
+              value={value} 
+              onChange={onChange}
+              className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800 outline-none cursor-pointer"
+            >
+              <option value="">- เลือก -</option>
+              {options.map(o => {
+                  const optName = typeof o === 'string' ? o : o.name_th;
+                  return <option key={optName} value={optName}>{optName}</option>
+              })}
+            </select>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {renderField("จังหวัด", "province", prov, handleProvChange, provinces)}
+      {renderField("อำเภอ/เขต", "district", amp, handleAmpChange, amphures)}
+      {renderField("ตำบล/แขวง", "subDistrict", tam, handleTamChange, tambons)}
+      {renderField("รหัสไปรษณีย์", "zipcode", zip, null, [], true)}
+    </>
+  );
+};
+
+// ==========================================
+// ระบบเลือกวันเกิด พ.ศ. และ คำนวณอายุอัตโนมัติ
+// ==========================================
+const DobAgeSection = () => {
+  const { isPdfMode, pdfData } = useContext(PdfContext);
+  const [day, setDay] = useState("");
+  const [month, setMonth] = useState("");
+  const [year, setYear] = useState("");
+  const [age, setAge] = useState("");
+
+  useEffect(() => {
+    const handleLoad = (e) => {
+      const data = e.detail;
+      if (data.dob) {
+        const parts = data.dob.split('-');
+        if (parts.length === 3) {
+          setYear((parseInt(parts[0], 10) + 543).toString());
+          setMonth(parts[1]);
+          setDay(String(parseInt(parts[2], 10)));
+        }
+      } else {
+        setDay(""); setMonth(""); setYear("");
+      }
+      if (data.age !== undefined) setAge(data.age);
+    };
+    window.addEventListener('formDataLoaded', handleLoad);
+    return () => window.removeEventListener('formDataLoaded', handleLoad);
+  }, []);
+
+  useEffect(() => {
+    if (day && month && year) {
+      const gregorianYear = parseInt(year, 10) - 543;
+      const birthDate = new Date(gregorianYear, parseInt(month, 10) - 1, parseInt(day, 10));
+      const today = new Date();
+      
+      let calculatedAge = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+        calculatedAge--;
+      }
+      
+      setAge(calculatedAge >= 0 ? calculatedAge : 0);
+    }
+  }, [day, month, year]);
+
+  const months = [
+     {v: '01', l: 'ม.ค.'}, {v: '02', l: 'ก.พ.'}, {v: '03', l: 'มี.ค.'},
+     {v: '04', l: 'เม.ย.'}, {v: '05', l: 'พ.ค.'}, {v: '06', l: 'มิ.ย.'},
+     {v: '07', l: 'ก.ค.'}, {v: '08', l: 'ส.ค.'}, {v: '09', l: 'ก.ย.'},
+     {v: '10', l: 'ต.ค.'}, {v: '11', l: 'พ.ย.'}, {v: '12', l: 'ธ.ค.'}
+  ];
+  
+  const currentYearBE = new Date().getFullYear() + 543;
+  const years = Array.from({length: 66}, (_, i) => currentYearBE - 15 - i); 
+  const days = Array.from({length: 31}, (_, i) => String(i + 1));
+
+  const dobValue = (year && month && day) ? `${parseInt(year, 10)-543}-${month}-${day.padStart(2, '0')}` : "";
+
+  if (isPdfMode) {
+     let displayDob = pdfData.dob || "-";
+     if (pdfData.dob && pdfData.dob.includes('-')) {
+         const parts = pdfData.dob.split('-');
+         if (parts.length === 3) {
+             const yBE = parseInt(parts[0], 10) + 543;
+             displayDob = `${parts[2]}/${parts[1]}/${yBE}`;
+         }
+     }
+     return (
+        <>
+          <div className="flex flex-col col-span-1 md:col-span-1">
+            <label className="text-[11px] font-bold text-black mb-0.5 block">วันเกิด (วว/ดด/ปปปป)</label>
+            <div className="pdf-input-line text-center">{displayDob}</div>
+          </div>
+          <div className="flex flex-col col-span-1 md:col-span-1">
+            <label className="text-[11px] font-bold text-black mb-0.5 block">อายุ (ปี)</label>
+            <div className="pdf-input-line text-center">{pdfData.age || '\u00A0'}</div>
+          </div>
+        </>
+     );
+  }
+
+  return (
+     <>
+        <div className="flex flex-col col-span-1 md:col-span-1">
+           <label className="text-sm font-semibold text-gray-700 mb-1.5 block">วันเกิด (พ.ศ.) <span className="text-red-500 ml-1">*</span></label>
+           <div className="flex gap-1.5">
+              <select value={day} onChange={e=>setDay(e.target.value)} className="w-1/3 px-1 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800 outline-none text-[13px] text-center cursor-pointer">
+                 <option value="">วัน</option>
+                 {days.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+              <select value={month} onChange={e=>setMonth(e.target.value)} className="w-1/3 px-1 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800 outline-none text-[13px] text-center cursor-pointer">
+                 <option value="">เดือน</option>
+                 {months.map(m => <option key={m.v} value={m.v}>{m.l}</option>)}
+              </select>
+              <select value={year} onChange={e=>setYear(e.target.value)} className="w-1/3 px-1 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800 outline-none text-[13px] text-center cursor-pointer">
+                 <option value="">ปี</option>
+                 {years.map(y => <option key={y} value={y}>{y}</option>)}
+              </select>
+           </div>
+           <input type="hidden" name="dob" value={dobValue} />
+        </div>
+        <div className="flex flex-col col-span-1 md:col-span-1">
+           <label className="text-sm font-semibold text-gray-700 mb-1.5 flex items-center">อายุ (ปี)</label>
+           <input type="number" name="age" value={age} onChange={e => setAge(e.target.value)} placeholder="อายุ" className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-800 focus:bg-white text-gray-800 outline-none" />
+        </div>
+     </>
+  );
+};
+
+const PositionSelect = ({ name, label }) => {
+  const { isPdfMode, pdfData } = useContext(PdfContext);
+  const { positions } = useContext(SettingsContext);
+  
+  const options = positions.length > 0 ? positions : [
+    "ผู้จัดการพื้นที่", "ผู้จัดการฝ่ายบุคคล", "เจ้าหน้าที่ฝ่ายบุคคล", "ผู้จัดการฝ่ายบัญชี",
+    "เจ้าหน้าที่ฝ่ายบัญชี", "ผู้จัดการฝ่ายวิศวกรรม", "เจ้าหน้าที่ฝ่ายวิศวกรรม", "เจ้าหน้าที่ธุรการกลาง",
+    "ผู้จัดการอาคาร", "ผู้จัดการหมู่บ้าน", "ผู้ช่วยผู้จัดการ", "เจ้าหน้าที่ฝ่ายอาคาร", "เจ้าหน้าที่ประชาสัมพันธ์",
+    "เจ้าหน้าที่บัญชี-การเงิน", "เจ้าหน้าที่ธุรการ", "หัวหน้าช่าง", "ผู้ช่วยหัวหน้าช่าง", "ช่างประจำอาคาร/หมู่บ้าน",
+    "พนักงาน part time", "นักศึกษาฝึกงาน"
+  ];
+
+  const [isOther, setIsOther] = useState(false);
+  const [localVal, setLocalVal] = useState("");
+
+  useEffect(() => {
+    const handleLoad = (e) => {
+      const loadedVal = e.detail[name] || "";
+      setLocalVal(loadedVal);
+      if (loadedVal && !options.includes(loadedVal)) {
+        setIsOther(true);
+      } else {
+        setIsOther(false);
+      }
+    };
+    window.addEventListener('formDataLoaded', handleLoad);
+    return () => window.removeEventListener('formDataLoaded', handleLoad);
+  }, [name]); 
+
+  if (isPdfMode) {
+    return (
+      <div>
+        <label className="text-[11px] font-bold text-black mb-0.5 block">{label}</label>
+        <div className="pdf-input-line">{pdfData[name] || '\u00A0'}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <label className="text-sm font-medium text-red-100 mb-1.5 block">{label}</label>
+      {!isOther ? (
+        <select
+          name={name}
+          value={localVal}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val === "OTHER") {
+              setIsOther(true);
+              setLocalVal("");
+            } else {
+              setIsOther(false);
+              setLocalVal(val);
+            }
+          }}
+          className="w-full px-3 py-2 bg-white/10 border border-white/20 rounded-lg text-white focus:bg-white focus:text-red-900 outline-none cursor-pointer"
+        >
+          <option value="" className="text-gray-900">- เลือกตำแหน่ง -</option>
+          {options.map(opt => <option key={opt} value={opt} className="text-gray-900">{opt}</option>)}
+          <option value="OTHER" className="text-gray-900 font-bold">+ อื่นๆ (สามารถระบุได้)</option>
+        </select>
+      ) : (
+        <div className="flex gap-2">
+          <input
+            type="text"
+            name={name}
+            defaultValue={localVal}
+            onBlur={(e) => setLocalVal(e.target.value)}
+            placeholder="ระบุตำแหน่ง..."
+            className="w-full px-3 py-2 bg-white/10 border border-white/20 rounded-lg text-white focus:bg-white focus:text-red-900 outline-none"
+            autoFocus
+          />
+          <button
+            type="button"
+            onClick={() => { setIsOther(false); setLocalVal(""); }}
+            className="px-3 py-2 bg-white/20 hover:bg-white/30 text-white rounded-lg transition-colors cursor-pointer"
+            title="ยกเลิกการระบุเอง"
+          >
+            X
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const SectionCard = ({ title, icon: Icon, children, className = "" }) => {
+  const { isPdfMode } = useContext(PdfContext);
+  return (
+    <section className={`${isPdfMode ? `mb-0 break-inside-avoid ${className}` : `bg-white rounded-2xl shadow-sm border border-gray-200 p-6 mb-6 ${className}`}`}>
+      <div className={`${isPdfMode ? 'border-b-[1.5px] border-black pb-1 mb-2.5' : 'flex items-center gap-3 mb-6 border-b-2 border-red-100 pb-3'}`}>
+        {!isPdfMode && (
+          <div className="bg-red-100 text-red-800 p-2 rounded-lg">
+            <Icon size={20} />
+          </div>
+        )}
+        <h3 className={`${isPdfMode ? 'text-[13px] font-bold text-black uppercase tracking-wide' : 'text-xl font-bold text-red-800'}`}>
+          {title}
+        </h3>
+      </div>
+      {children}
+    </section>
+  );
+};
+
+const PrintPage = ({ children }) => {
+  const { isPdfMode } = useContext(PdfContext);
+  const { companyProfile } = useContext(SettingsContext);
+  
+  if (!isPdfMode) return <div className="mb-6">{children}</div>;
+  return (
+    <div className="bmg-print-page">
+      <div className="page-header flex justify-between items-end shrink-0">
+        <div className="text-left flex items-center gap-3">
+          {companyProfile.logoUrl ? (
+            <img src={companyProfile.logoUrl} alt="Company Logo" className="h-12 w-auto object-contain" />
+          ) : null}
+          <div>
+            <h1 className="leading-tight font-bold">{companyProfile.companyName || 'บริษัท เบสท์ มิลเลี่ยน กรุ๊ป จำกัด'}</h1>
+            <h2 className="leading-snug font-bold">APPLICATION FOR EMPLOYMENT / ใบสมัครงาน</h2>
+            <p className="text-gray-700 leading-snug">กรอกข้อมูลด้วยตัวท่านเอง (To be completed in own handwriting)</p>
+          </div>
+        </div>
+        <div className="text-right flex flex-col justify-end font-semibold">
+          <span>FM-HR-01 Rev.03</span>
+          <span>ประกาศใช้ 03/06/63</span>
+        </div>
+      </div>
+      
+      <div className="content-container w-full">
+        {children}
+      </div>
+      
+      <div className="page-footer text-center bg-white shrink-0">
+        <p className="font-bold leading-relaxed text-gray-900">
+          {companyProfile.contactInfo || 'เลขที่ 2354/8 ถนนลาดพร้าว แขวงพลับพลา เขตวังทองหลาง กรุงเทพมหานคร 10310 | www.bestmilliongroup.co.th | E-mail : bmg.contract@gmail.com'}
+        </p>
+      </div>
+    </div>
+  );
+};
+
+// ==========================================
+// Admin Table Cell Components
+// ==========================================
+const safeText = (val) => {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    try { return JSON.stringify(val); } catch(e) { return '[Object]'; }
+  }
+  return String(val);
+};
+
+const getStatusColor = (status) => {
+  if (status.startsWith('อื่นๆ')) return 'bg-gray-100 text-gray-800 border-gray-300';
+  switch (status) {
+    case 'รอนัดสัมภาษณ์': return 'bg-yellow-100 text-yellow-800 border-yellow-300';
+    case 'นัดสัมภาษณ์': return 'bg-blue-100 text-blue-800 border-blue-300';
+    case 'ไม่ผ่านสัมภาษณ์': return 'bg-slate-200 text-slate-700 border-slate-300';
+    case 'รอยืนยันทำสัญญา': return 'bg-purple-100 text-purple-800 border-purple-300';
+    case 'ทำสัญญาแล้ว': return 'bg-teal-100 text-teal-800 border-teal-300';
+    case 'รับเข้าทำงาน': return 'bg-green-100 text-green-600 border-green-300';
+    case 'Blacklist': return 'bg-red-100 text-red-800 border-red-300';
+    default: return 'bg-white text-gray-800 border-gray-300';
+  }
+};
+
+const AdminStatusCell = ({ app, onUpdate }) => {
+  const currentStatus = safeText(app.adminStatus) || "รอนัดสัมภาษณ์"; 
+  const isOther = currentStatus.startsWith("อื่นๆ");
+  const [showOtherInput, setShowOtherInput] = useState(isOther);
+  
+  const inputRef = useRef(null);
+
+  const handleSelectChange = (e) => {
+    const val = e.target.value;
+    if (val === "อื่นๆ") {
+      setShowOtherInput(true);
+    } else {
+      setShowOtherInput(false);
+      onUpdate(app.id, 'adminStatus', val);
+    }
+  };
+
+  const handleOtherSave = () => {
+    const val = inputRef.current?.value || "";
+    if (val.trim() !== "") {
+      onUpdate(app.id, 'adminStatus', `อื่นๆ: ${val.trim()}`);
+      setShowOtherInput(false); 
+    }
+  };
+
+  const colorClass = getStatusColor(currentStatus);
+
+  return (
+    <div className="flex flex-col gap-1 min-w-[150px]">
+      {!showOtherInput ? (
+        <select 
+          value={isOther ? "อื่นๆ" : currentStatus} 
+          onChange={handleSelectChange}
+          className={`px-2 py-1.5 border rounded text-sm focus:outline-none focus:ring-1 focus:ring-red-800 font-semibold cursor-pointer transition-colors ${colorClass}`}
+        >
+           <option value="รอนัดสัมภาษณ์" className="bg-white text-black">รอนัดสัมภาษณ์</option>
+           <option value="นัดสัมภาษณ์" className="bg-white text-black">นัดสัมภาษณ์</option>
+           <option value="ไม่ผ่านสัมภาษณ์" className="bg-white text-black">ไม่ผ่านสัมภาษณ์</option>
+           <option value="รอยืนยันทำสัญญา" className="bg-white text-black">รอยืนยันทำสัญญา</option>
+           <option value="ทำสัญญาแล้ว" className="bg-white text-black">ทำสัญญาแล้ว</option>
+           <option value="รับเข้าทำงาน" className="bg-white text-black">รับเข้าทำงาน</option>
+           <option value="Blacklist" className="bg-white text-black">Blacklist</option>
+           
+           {isOther && <option value="อื่นๆ" className="bg-white text-black">{currentStatus}</option>}
+           <option value="อื่นๆ" className="bg-white text-red-700 font-bold">+ อื่นๆ (ระบุ)</option>
+        </select>
+      ) : (
+        <div className="flex gap-1">
+          <input 
+            ref={inputRef}
+            type="text" 
+            defaultValue={isOther ? currentStatus.replace("อื่นๆ: ", "").replace("อื่นๆ", "") : ""}
+            placeholder="ระบุสถานะ..."
+            className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-red-800"
+            autoFocus
+          />
+          <button type="button" onClick={handleOtherSave} className="bg-red-800 text-white px-2 py-1 rounded hover:bg-red-900 text-xs shadow-sm cursor-pointer animate-none">บันทึก</button>
+          <button type="button" onClick={() => setShowOtherInput(false)} className="bg-gray-200 text-gray-700 px-2 py-1 rounded hover:bg-gray-300 text-xs shadow-sm cursor-pointer">X</button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const AdminDeptCell = ({ app, onUpdate }) => {
+  const currentDept = safeText(app.adminDepartment);
+  const { departments } = useContext(SettingsContext);
+  
+  const defaultOpts = departments.length > 0 ? departments : [
+    "ส่วนกลาง (Head Office)",
+    "คลังสินค้า (Warehouse)",
+    "ฝ่ายขาย (Sales)",
+    "ฝ่ายบุคคล (HR)",
+    "ฝ่ายบัญชี (Accounting)",
+    "ฝ่ายไอที (IT)"
+  ];
+
+  const [isAddingNew, setIsAddingNew] = useState(false);
+  const inputRef = useRef(null);
+
+  const handleSelectChange = (e) => {
+      const val = e.target.value;
+      if(val === 'ADD_NEW') {
+          setIsAddingNew(true);
+      } else {
+          setIsAddingNew(false);
+          onUpdate(app.id, 'adminDepartment', val);
+      }
+  };
+
+  const handleSaveNew = () => {
+      const val = inputRef.current?.value || "";
+      if (val.trim() !== "") {
+          onUpdate(app.id, 'adminDepartment', val.trim());
+          setIsAddingNew(false);
+      }
+  };
+
+  const isCustomDept = currentDept !== "" && !defaultOpts.includes(currentDept);
+
+  return (
+    <div className="flex flex-col gap-1 min-w-[150px]">
+        {!isAddingNew ? (
+            <select 
+              value={isCustomDept ? currentDept : (currentDept || "")} 
+              onChange={handleSelectChange}
+              className="px-2 py-1.5 bg-white border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-red-800"
+            >
+               <option value="">- ระบุหน่วยงาน -</option>
+               {defaultOpts.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+               {isCustomDept && <option value={currentDept}>{currentDept}</option>}
+               <option value="ADD_NEW" className="font-bold text-red-800">+ เพิ่มหน่วยงานอื่นๆ...</option>
+            </select>
+        ) : (
+            <div className="flex gap-1">
+              <input 
+                ref={inputRef}
+                type="text" 
+                defaultValue=""
+                placeholder="ระบุหน่วยงาน..."
+                className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-red-800"
+                autoFocus
+              />
+              <button type="button" onClick={handleSaveNew} className="bg-red-800 text-white px-2 py-1 rounded hover:bg-red-900 text-xs shadow-sm cursor-pointer">บันทึก</button>
+              <button type="button" onClick={() => setIsAddingNew(false)} className="bg-gray-200 text-gray-700 px-2 py-1 rounded hover:bg-gray-300 text-xs shadow-sm cursor-pointer">X</button>
+            </div>
+        )}
+    </div>
+  );
+};
+
+// ==========================================
+// Main Application Component
+// ==========================================
+const JobApplicationForm = () => {
+  const [user, setUser] = useState(null);
+  const [view, setView] = useState('form'); 
+  const [applications, setApplications] = useState([]);
+  const [selectedApp, setSelectedApp] = useState(null);
+  const [isLoadingAdmin, setIsLoadingAdmin] = useState(false);
+  
+  const [isSaving, setIsSaving] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isPdfMode, setIsPdfMode] = useState(false); 
+  const [pdfData, setPdfData] = useState({}); 
+  const [appNumber, setAppNumber] = useState('');
+  const [toast, setToast] = useState({ show: false, message: '', type: 'info' });
+
+  const [filterPosition, setFilterPosition] = useState('');
+  const [filterDepartment, setFilterDepartment] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  
+  const formRef = useRef(null);
+  const pdfWrapperRef = useRef(null); 
+  const fileInputRef = useRef(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const logoUploadRef = useRef(null);
+
+  // --- States สำหรับระบบ Admin Login ---
+  const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  const handleAdminLogin = () => {
+    if (adminPassword === 'superhrbmg') {
+       setShowAdminLogin(false);
+       setAdminPassword('');
+       setLoginError('');
+       showToast('ยืนยันตัวตนสำเร็จ กำลังเข้าสู่ระบบ...', 'success');
+       setView('admin');
+    } else {
+       setLoginError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
+    }
+  };
+
+  // --- States สำหรับระบบ Settings ---
+  const [settingsPositions, setSettingsPositions] = useState([
+    "ผู้จัดการพื้นที่", "ผู้จัดการฝ่ายบุคคล", "เจ้าหน้าที่ฝ่ายบุคคล", "ผู้จัดการฝ่ายบัญชี", "เจ้าหน้าที่ฝ่ายบัญชี",
+    "ผู้จัดการฝ่ายวิศวกรรม", "เจ้าหน้าที่ฝ่ายวิศวกรรม", "เจ้าหน้าที่ธุรการกลาง", "ผู้จัดการอาคาร", "ผู้จัดการหมู่บ้าน",
+    "ผู้ช่วยผู้จัดการ", "เจ้าหน้าที่ฝ่ายอาคาร", "เจ้าหน้าที่ประชาสัมพันธ์", "เจ้าหน้าที่บัญชี-การเงิน", "เจ้าหน้าที่ธุรการ",
+    "หัวหน้าช่าง", "ผู้ช่วยหัวหน้าช่าง", "ช่างประจำอาคาร/หมู่บ้าน", "พนักงาน part time", "นักศึกษาฝึกงาน"
+  ]);
+  const [settingsDepartments, setSettingsDepartments] = useState([
+    "ส่วนกลาง (Head Office)", "คลังสินค้า (Warehouse)", "ฝ่ายขาย (Sales)", "ฝ่ายบุคคล (HR)", "ฝ่ายบัญชี (Accounting)", "ฝ่ายไอที (IT)"
+  ]);
+  const [companyProfile, setCompanyProfile] = useState({
+    companyName: 'บริษัท เบสท์ มิลเลี่ยน กรุ๊ป จำกัด',
+    contactInfo: 'เลขที่ 2354/8 ถนนลาดพร้าว แขวงพลับพลา เขตวังทองหลาง กรุงเทพมหานคร 10310 | www.bestmilliongroup.co.th | E-mail : bmg.contract@gmail.com',
+    announcement: 'ยินดีต้อนรับสู่ระบบรับสมัครงานออนไลน์ กรุณากรอกข้อมูลของท่านให้ครบถ้วนและเป็นความจริง',
+    logoUrl: ''
+  });
+  
+  const [newPosInput, setNewPosInput] = useState('');
+  const [newDeptInput, setNewDeptInput] = useState('');
+
+  useEffect(() => {
+    try {
+      const savedPos = localStorage.getItem('bmg_positions');
+      const savedDept = localStorage.getItem('bmg_departments');
+      const savedProfile = localStorage.getItem('bmg_company_profile');
+      if (savedPos) setSettingsPositions(JSON.parse(savedPos));
+      if (savedDept) setSettingsDepartments(JSON.parse(savedDept));
+      if (savedProfile) setCompanyProfile(JSON.parse(savedProfile));
+    } catch (e) { console.error(e); }
+  }, []);
+
+  const handleAddPosition = () => {
+    if (!newPosInput.trim()) return;
+    const updated = [...settingsPositions, newPosInput.trim()];
+    setSettingsPositions(updated);
+    setNewPosInput('');
+    localStorage.setItem('bmg_positions', JSON.stringify(updated));
+    showToast('เพิ่มตำแหน่งงานสำเร็จ', 'success');
+  };
+
+  const handleRemovePosition = (index) => {
+    const updated = settingsPositions.filter((_, i) => i !== index);
+    setSettingsPositions(updated);
+    localStorage.setItem('bmg_positions', JSON.stringify(updated));
+    showToast('ลบตำแหน่งงานสำเร็จ', 'info');
+  };
+
+  const handleAddDepartment = () => {
+    if (!newDeptInput.trim()) return;
+    const updated = [...settingsDepartments, newDeptInput.trim()];
+    setSettingsDepartments(updated);
+    setNewDeptInput('');
+    localStorage.setItem('bmg_departments', JSON.stringify(updated));
+    showToast('เพิ่มแผนกสำเร็จ', 'success');
+  };
+
+  const handleRemoveDepartment = (index) => {
+    const updated = settingsDepartments.filter((_, i) => i !== index);
+    setSettingsDepartments(updated);
+    localStorage.setItem('bmg_departments', JSON.stringify(updated));
+    showToast('ลบแผนกสำเร็จ', 'info');
+  };
+
+  const updateCompanyProfile = (field, value) => {
+    const updated = { ...companyProfile, [field]: value };
+    setCompanyProfile(updated);
+  };
+
+  const handleSaveCompanyProfile = () => {
+    localStorage.setItem('bmg_company_profile', JSON.stringify(companyProfile));
+    showToast('บันทึกข้อมูลองค์กรเรียบร้อยแล้ว', 'success');
+  };
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    if (file.size > 1024 * 1024) {
+      showToast('ขนาดไฟล์โลโก้ต้องไม่เกิน 1MB', 'error');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      updateCompanyProfile('logoUrl', event.target.result);
+      showToast('อัปโหลดรูปลงระบบชั่วคราว (อย่าลืมกดบันทึก)', 'info');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const removeLogo = () => {
+    updateCompanyProfile('logoUrl', '');
+    if (logoUploadRef.current) logoUploadRef.current.value = '';
+  };
+
+  useEffect(() => {
+    if (!auth) return;
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (e) {
+        console.error("Auth error:", e);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+
+    if (!document.getElementById('bmg-thai-fonts')) {
+      const link = document.createElement('link');
+      link.id = 'bmg-thai-fonts';
+      link.href = 'https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&family=Prompt:wght@300;400;500;600&display=swap';
+      link.rel = 'stylesheet';
+      document.head.appendChild(link);
+    }
+
+    return () => unsubscribe();
+  }, []);
+
+  const fetchNextAppNumber = async () => {
+    try {
+      const now = new Date();
+      const year = now.getFullYear();
+      const month = String(now.getMonth() + 1).padStart(2, '0');
+      const prefix = `${year}${month}-`;
+
+      const querySnapshot = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'submitted_applications'));
+      let maxNum = 0;
+      querySnapshot.forEach((doc) => {
+        const docAppNum = safeText(doc.data().appNumber);
+        if (docAppNum && docAppNum.startsWith(prefix)) {
+          const numPart = parseInt(docAppNum.split('-')[1], 10);
+          if (!isNaN(numPart) && numPart > maxNum) {
+            maxNum = numPart;
+          }
+        }
+      });
+
+      const nextNum = String(maxNum + 1).padStart(3, '0');
+      setAppNumber(`${prefix}${nextNum}`);
+    } catch (e) {
+      console.error("Error fetching app number:", e);
+      const now = new Date();
+      setAppNumber(`${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-001`);
+    }
+  };
+
+  const fetchApplicationsList = async () => {
+    if (!db) return;
+    setIsLoadingAdmin(true);
+    try {
+      const querySnapshot = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'submitted_applications'));
+      const apps = [];
+      querySnapshot.forEach((doc) => {
+        apps.push({ id: doc.id, ...doc.data() });
+      });
+      apps.sort((a, b) => new Date(safeText(b.submittedAt) || 0) - new Date(safeText(a.submittedAt) || 0));
+      setApplications(apps);
+    } catch (e) {
+      console.error("Error fetching applications:", e);
+      showToast('เกิดข้อผิดพลาดในการดึงข้อมูลผู้สมัคร', 'error');
+    } finally {
+      setIsLoadingAdmin(false);
+    }
+  };
+
+  const handleAdminUpdate = async (uid, field, value) => {
+    try {
+      const targetDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'submitted_applications', uid);
+      await updateDoc(targetDocRef, { [field]: value });
+      
+      setApplications(prev => prev.map(app => 
+        app.id === uid ? { ...app, [field]: value } : app
+      ));
+      
+      showToast('อัปเดตข้อมูลสำเร็จ', 'success');
+    } catch (error) {
+      console.error("Update error:", error);
+      showToast('เกิดข้อผิดพลาดในการอัปเดต', 'error');
+    }
+  };
+
+  // ----------------------------------------------------
+  // ระบบ Admin Backup, Import & Export CSV
+  // ----------------------------------------------------
+  const handleExportBackup = () => {
+    try {
+      const dataStr = JSON.stringify(applications, null, 2);
+      const dataBlob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(dataBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      const date = new Date().toISOString().split('T')[0];
+      link.download = `BMG_Applicants_Backup_${date}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast('ดาวน์โหลดไฟล์สำรองข้อมูล (JSON) สำเร็จ', 'success');
+    } catch (err) {
+      console.error("Export error:", err);
+      showToast('เกิดข้อผิดพลาดในการสำรองข้อมูล', 'error');
+    }
+  };
+
+  const handleImportData = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setIsImporting(true);
+    showToast('กำลังนำเข้าข้อมูล กรุณารอสักครู่...', 'info');
+
+    try {
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        try {
+          const importedData = JSON.parse(event.target.result);
+          if (!Array.isArray(importedData)) {
+            throw new Error("รูปแบบไฟล์ไม่ถูกต้อง ต้องเป็น JSON Array");
+          }
+
+          const promises = importedData.map(async (appData) => {
+            const { id, ...dataToSave } = appData;
+            const docId = id || String(Date.now() + Math.random());
+            const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'submitted_applications', docId);
+            await setDoc(docRef, dataToSave, { merge: true });
+          });
+
+          await Promise.all(promises);
+          showToast(`นำเข้าข้อมูล ${importedData.length} รายการสำเร็จ!`, 'success');
+          fetchApplicationsList();
+        } catch (err) {
+          console.error("Parse/Import error:", err);
+          showToast('ไฟล์ข้อมูลไม่ถูกต้อง หรือนำเข้าล้มเหลว', 'error');
+        } finally {
+          setIsImporting(false);
+          if (fileInputRef.current) fileInputRef.current.value = '';
+        }
+      };
+      reader.readAsText(file);
+    } catch (err) {
+      console.error("Import error:", err);
+      showToast('เกิดข้อผิดพลาดในการอ่านไฟล์', 'error');
+      setIsImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleExportCSV = () => {
+    try {
+      if (applications.length === 0) {
+        showToast('ไม่มีข้อมูลสำหรับส่งออก', 'error');
+        return;
+      }
+
+      const headerMapping = {
+        submittedAt: 'วันที่สมัคร',
+        appNumber: 'เลขที่ใบสมัคร',
+        adminStatus: 'สถานะล่าสุด',
+        adminDepartment: 'หน่วยงาน',
+        pos1: 'ตำแหน่งที่ต้องการ',
+        salary: 'เงินเดือนที่ต้องการ',
+        fullNameTh: 'ชื่อ-นามสกุล',
+        nickname: 'ชื่อเล่น',
+        mobile: 'เบอร์มือถือ',
+        email: 'อีเมล',
+        lineId: 'Line ID',
+        dob: 'วันเกิด',
+        age: 'อายุ',
+        gender: 'เพศ',
+        idCard: 'เลขบัตรประชาชน',
+        province: 'จังหวัด',
+        district: 'อำเภอ/เขต',
+        subDistrict: 'ตำบล/แขวง',
+        zipcode: 'รหัสไปรษณีย์',
+        programs: 'โปรแกรมที่ชำนาญ',
+        hobbies: 'งานอดิเรก',
+        computer_skill: 'ทักษะคอมพิวเตอร์',
+        driving_skill: 'การขับขี่รถยนต์'
+      };
+
+      const importantKeys = Object.keys(headerMapping);
+      let allKeys = new Set(importantKeys);
+      applications.forEach(app => {
+        Object.keys(app).forEach(k => {
+          if (k !== 'id') allKeys.add(k);
+        });
+      });
+      const finalKeys = Array.from(allKeys);
+
+      let csvContent = '\uFEFF';
+      csvContent += finalKeys.map(k => `"${headerMapping[k] || k}"`).join(',') + '\n';
+
+      applications.forEach(app => {
+        const row = finalKeys.map(k => {
+          let val = app[k];
+          if (val === null || val === undefined) val = '';
+          if (k === 'submittedAt' && val && val !== '-') {
+            try {
+               const d = new Date(val);
+               if(!isNaN(d)) val = d.toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+            } catch(e) {}
+          }
+          val = String(val).replace(/"/g, '""');
+          return `"${val}"`;
+        });
+        csvContent += row.join(',') + '\n';
+      });
+
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const date = new Date().toISOString().split('T')[0];
+      link.download = `BMG_Applicants_Report_${date}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      
+      showToast('ส่งออกไฟล์ CSV สำหรับ Excel สำเร็จ', 'success');
+    } catch (err) {
+      console.error("Export CSV error:", err);
+      showToast('เกิดข้อผิดพลาดในการส่งออกไฟล์ CSV', 'error');
+    }
+  };
+
+  const loadFormData = (data) => {
+    if (!formRef.current) return;
+    const elements = formRef.current.elements;
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      if (el.name && data[el.name] !== undefined) {
+        if (el.type === 'radio' || el.type === 'checkbox') {
+          el.checked = (data[el.name] === el.value);
+        } else {
+          el.value = data[el.name];
+        }
+      } else if (el.name && el.type !== 'radio' && el.type !== 'checkbox') {
+        el.value = ''; 
+      }
+    }
+    setAppNumber(safeText(data.appNumber) || '');
+    window.dispatchEvent(new CustomEvent('formDataLoaded', { detail: data }));
+  };
+
+  useEffect(() => {
+    if (!user || !db) return;
+
+    if (view === 'admin') {
+      fetchApplicationsList();
+      return;
+    }
+
+    if (!formRef.current) return;
+
+    if (view === 'form') {
+      const loadDraftData = async () => {
+        try {
+          const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'job_applications', 'draft');
+          const docSnap = await getDoc(docRef);
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            loadFormData(data);
+            
+            if (!data.sig_d || !data.sig_m || !data.sig_y) {
+              const today = new Date();
+              if (!data.sig_d) data.sig_d = String(today.getDate()).padStart(2, '0');
+              if (!data.sig_m) data.sig_m = String(today.getMonth() + 1).padStart(2, '0');
+              if (!data.sig_y) data.sig_y = String(today.getFullYear() + 543);
+              loadFormData(data);
+            }
+
+            if (!data.appNumber) fetchNextAppNumber();
+          } else {
+            const today = new Date();
+            const defaultDateData = {
+              sig_d: String(today.getDate()).padStart(2, '0'),
+              sig_m: String(today.getMonth() + 1).padStart(2, '0'),
+              sig_y: String(today.getFullYear() + 543)
+            };
+            loadFormData(defaultDateData);
+            fetchNextAppNumber();
+          }
+        } catch (e) {
+          console.error("Error loading draft:", e);
+          const today = new Date();
+          const defaultDateData = {
+            sig_d: String(today.getDate()).padStart(2, '0'),
+            sig_m: String(today.getMonth() + 1).padStart(2, '0'),
+            sig_y: String(today.getFullYear() + 543)
+          };
+          loadFormData(defaultDateData);
+          fetchNextAppNumber();
+        }
+      };
+      loadDraftData();
+    } else if (view === 'preview' && selectedApp) {
+      setTimeout(() => {
+        loadFormData(selectedApp);
+      }, 50);
+    }
+  }, [user, view, selectedApp]);
+
+  const captureCurrentFormData = () => {
+    const elements = formRef.current?.elements || [];
+    const currentData = {};
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      if (el.name) {
+        if (el.type === 'radio' || el.type === 'checkbox') {
+          if (el.checked) currentData[el.name] = el.value;
+        } else {
+          currentData[el.name] = el.value;
+        }
+      }
+    }
+    return currentData;
+  };
+
+  const restoreFormData = (data) => {
+    setTimeout(() => {
+      loadFormData(data);
+    }, 100);
+  };
+
+  const showToast = (message, type = 'info') => {
+    setToast({ show: true, message, type });
+    setTimeout(() => setToast({ show: false, message: '', type: 'info' }), 4000);
+  };
+
+  const handleSave = async () => {
+    if (!user || !db) {
+      showToast('ไม่สามารถเชื่อมต่อฐานข้อมูลได้', 'error');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const data = captureCurrentFormData();
+      data.appNumber = appNumber;
+      data.status = 'draft';
+      data.updatedAt = new Date().toISOString();
+
+      const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'job_applications', 'draft');
+      await setDoc(docRef, data);
+      showToast('บันทึกข้อมูลเข้าระบบเรียบร้อยแล้ว!', 'success');
+    } catch (error) {
+      console.error("Save error:", error);
+      showToast('เกิดข้อผิดพลาด ไม่สามารถบันทึกได้', 'error');
+    }
+    setIsSaving(false);
+  };
+
+  const handleUpdateApplication = async () => {
+    if (!user || !db || !selectedApp) return;
+    setIsSaving(true);
+    try {
+      const data = captureCurrentFormData();
+      const targetDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'submitted_applications', selectedApp.id);
+      await updateDoc(targetDocRef, data);
+      
+      setApplications(prev => prev.map(app => 
+        app.id === selectedApp.id ? { ...app, ...data } : app
+      ));
+      
+      showToast('บันทึกการแก้ไขข้อมูลเรียบร้อย', 'success');
+    } catch (error) {
+      console.error("Update error:", error);
+      showToast('เกิดข้อผิดพลาด ไม่สามารถบันทึกได้', 'error');
+    }
+    setIsSaving(false);
+  };
+
+  const handleSubmit = async () => {
+    if (!user || !db) return showToast('ไม่สามารถเชื่อมต่อฐานข้อมูลได้', 'error');
+    setIsGenerating(true); 
+    try {
+      const data = captureCurrentFormData();
+      data.appNumber = appNumber;
+      data.status = 'submitted';
+      data.submittedAt = new Date().toISOString();
+
+      const privateDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'job_applications', 'draft');
+      await setDoc(privateDocRef, data);
+      
+      const publicDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'submitted_applications', user.uid);
+      await setDoc(publicDocRef, data);
+      
+      showToast(`ส่งใบสมัครงานเรียบร้อย (เลขที่ ${appNumber})`, 'success');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (error) {
+      console.error("Submit error:", error);
+      showToast('เกิดข้อผิดพลาด ไม่สามารถส่งใบสมัครได้', 'error');
+    }
+    setIsGenerating(false);
+  };
+
+  const handleDownloadPDF = () => {
+    showToast('กำลังเตรียมข้อมูลและจัดหน้าเอกสาร...', 'info');
+    setIsGenerating(true);
+    
+    const currentData = captureCurrentFormData();
+    setPdfData(currentData);
+    setIsPdfMode(true); 
+
+    window.scrollTo(0, 0);
+
+    setTimeout(() => { 
+      document.fonts.ready.then(() => {
+        const element = pdfWrapperRef.current;
+        if (!element) {
+           showToast('ข้อผิดพลาด: ไม่พบเอกสารหน้าฟอร์ม', 'error');
+           setIsGenerating(false);
+           setIsPdfMode(false);
+           return;
+        }
+
+        const loadScript = (src) => {
+          return new Promise((resolve, reject) => {
+            if (document.querySelector(`script[src="${src}"]`)) return resolve();
+            const script = document.createElement('script');
+            script.src = src;
+            script.onload = resolve;
+            script.onerror = reject;
+            document.body.appendChild(script);
+          });
+        };
+
+        const generate = async () => {
+          try {
+            await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+            await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF({
+                orientation: 'portrait',
+                unit: 'px',
+                format: [794, 1122]
+            });
+
+            const pages = element.querySelectorAll('.bmg-print-page');
+            
+            for (let i = 0; i < pages.length; i++) {
+                const canvas = await window.html2canvas(pages[i], {
+                    scale: 2, 
+                    useCORS: true,
+                    allowTaint: true,
+                    backgroundColor: '#ffffff'
+                });
+
+                const imgData = canvas.toDataURL('image/jpeg', 1.0);
+                
+                if (i > 0) {
+                    pdf.addPage();
+                }
+                pdf.addImage(imgData, 'JPEG', 0, 0, 794, 1122);
+            }
+
+            pdf.save(`JobApplication_${appNumber || 'BMG'}.pdf`);
+
+            setIsPdfMode(false); 
+            setIsGenerating(false);
+            restoreFormData(currentData); 
+            showToast('ดาวน์โหลด PDF สำเร็จ!', 'success');
+          } catch(err) {
+              console.error(err);
+              setIsPdfMode(false);
+              setIsGenerating(false);
+              restoreFormData(currentData);
+              showToast('เกิดข้อผิดพลาดในการสร้าง PDF', 'error');
+          }
+        };
+
+        generate();
+      });
+    }, 1500); 
+  };
+
+  const handleClear = () => {
+    if (formRef.current) {
+      formRef.current.reset();
+      showToast('ล้างข้อมูลในฟอร์มเรียบร้อยแล้ว', 'info');
+      
+      const today = new Date();
+      const defaultDateData = {
+        sig_d: String(today.getDate()).padStart(2, '0'),
+        sig_m: String(today.getMonth() + 1).padStart(2, '0'),
+        sig_y: String(today.getFullYear() + 543)
+      };
+      loadFormData(defaultDateData);
+    }
+  };
+
+  const formatDateTh = (isoString) => {
+    if (!isoString || isoString === '-') return '-';
+    try {
+      const date = new Date(String(isoString));
+      if (isNaN(date.getTime())) return '-';
+      return date.toLocaleDateString('th-TH', { 
+        year: 'numeric', month: 'short', day: 'numeric', 
+        hour: '2-digit', minute: '2-digit' 
+      });
+    } catch (e) {
+      return '-';
+    }
+  };
+
+  // ==========================================
+  // โมดูลการตั้งค่า (Admin Settings)
+  // ==========================================
+  if (view === 'settings') {
+    return (
+      <AppErrorBoundary>
+        <div className="min-h-screen bg-gray-100 pb-24 font-sans selection:bg-red-200 selection:text-red-900">
+          <style dangerouslySetInnerHTML={{__html: `
+            @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap');
+            * { font-family: 'Sarabun', sans-serif !important; }
+          `}} />
+          
+          {toast.show && (
+            <div className={`fixed bottom-10 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-xl shadow-2xl z-[100] flex items-center gap-3 text-white transition-all duration-300 w-[90%] md:w-auto justify-center ${toast.type === 'success' ? 'bg-green-600' : toast.type === 'error' ? 'bg-red-600' : 'bg-gray-800'}`}>
+              {toast.type === 'success' ? <CheckCircle2 size={24} className="flex-shrink-0" /> : <AlertCircle size={24} className="flex-shrink-0" />}
+              <span className="font-semibold text-sm md:text-base text-center">{toast.message}</span>
+            </div>
+          )}
+
+          <header className="bg-gray-800 text-white shadow-md sticky top-0 z-40">
+            <div className="max-w-[95%] mx-auto px-4 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center font-bold text-white text-xl shadow-inner"><Settings size={20} /></div>
+                <div>
+                  <h1 className="text-lg md:text-xl font-bold leading-tight">ตั้งค่าระบบ (System Settings)</h1>
+                  <p className="text-xs md:text-sm text-gray-300">จัดการข้อมูลตัวเลือกสำหรับแบบฟอร์มและแดชบอร์ด</p>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div className="max-w-5xl mx-auto px-4 mt-8 pb-10">
+            
+            {/* ตั้งค่าข้อมูลองค์กร (Company Profile) */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-6">
+              <div className="bg-gray-50 border-b border-gray-200 p-4">
+                <h2 className="text-lg font-bold text-gray-800 flex items-center gap-2"><Building2 size={20} /> ตั้งค่าข้อมูลองค์กร (Company Profile)</h2>
+              </div>
+              <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+                 <div className="space-y-4">
+                   <div>
+                     <label className="text-sm font-bold text-gray-700 block mb-1">โลโก้บริษัท (Logo)</label>
+                     <div className="flex items-center gap-4">
+                       <div className="w-20 h-20 bg-gray-100 border border-gray-300 rounded-lg flex items-center justify-center overflow-hidden">
+                         {companyProfile.logoUrl ? <img src={companyProfile.logoUrl} alt="Logo" className="w-full h-full object-contain" /> : <ImageIcon className="text-gray-400" size={32}/>}
+                       </div>
+                       <div className="flex flex-col gap-2">
+                         <input type="file" accept="image/*" className="hidden" ref={logoUploadRef} onChange={handleLogoUpload} />
+                         <button type="button" onClick={() => logoUploadRef.current?.click()} className="px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-sm hover:bg-blue-100 transition-colors cursor-pointer">อัปโหลดโลโก้</button>
+                         {companyProfile.logoUrl && <button type="button" onClick={removeLogo} className="px-3 py-1.5 bg-red-50 text-red-700 border border-red-200 rounded text-sm hover:bg-red-100 transition-colors cursor-pointer">ลบโลโก้</button>}
+                       </div>
+                     </div>
+                   </div>
+                   <div>
+                     <label className="text-sm font-bold text-gray-700 block mb-1">ชื่อบริษัท (Company Name)</label>
+                     <input type="text" value={companyProfile.companyName} onChange={e => updateCompanyProfile('companyName', e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-1 focus:ring-red-800" placeholder="บริษัท เบสท์ มิลเลี่ยน กรุ๊ป จำกัด" />
+                   </div>
+                 </div>
+                 <div className="space-y-4">
+                   <div>
+                     <label className="text-sm font-bold text-gray-700 block mb-1">ข้อมูลติดต่อท้ายกระดาษ PDF</label>
+                     <textarea value={companyProfile.contactInfo} onChange={e => updateCompanyProfile('contactInfo', e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-1 focus:ring-red-800 h-20" placeholder="เลขที่อยู่ เว็บไซต์ อีเมล..."></textarea>
+                   </div>
+                   <div>
+                     <label className="text-sm font-bold text-gray-700 block mb-1">ประกาศรับสมัครงาน / ทักทายผู้สมัคร (แสดงหน้าฟอร์ม)</label>
+                     <textarea value={companyProfile.announcement} onChange={e => updateCompanyProfile('announcement', e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-1 focus:ring-red-800 h-20" placeholder="ยินดีต้อนรับสู่ระบบรับสมัครงาน..."></textarea>
+                   </div>
+                 </div>
+              </div>
+              <div className="bg-gray-50 border-t border-gray-200 p-4 flex justify-end">
+                 <button onClick={handleSaveCompanyProfile} className="flex items-center gap-2 px-6 py-2 bg-green-600 text-white rounded-lg font-bold shadow hover:bg-green-700 transition-colors cursor-pointer">
+                    <Save size={18} /> บันทึกข้อมูลองค์กร (Save)
+                 </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              
+              {/* ตั้งค่าตำแหน่งงาน */}
+              <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden flex flex-col h-[500px]">
+                <div className="bg-red-50 border-b border-red-100 p-4">
+                  <h2 className="text-lg font-bold text-red-800 flex items-center gap-2"><Briefcase size={20} /> จัดการตำแหน่งงานที่เปิดรับ</h2>
+                  <p className="text-sm text-red-600 mt-1">ตัวเลือกนี้จะไปแสดงใน Dropdown ให้ผู้สมัครเลือก</p>
+                </div>
+                
+                <div className="p-4 border-b border-gray-200 flex gap-2">
+                  <input 
+                    type="text" 
+                    value={newPosInput}
+                    onChange={(e) => setNewPosInput(e.target.value)}
+                    onKeyPress={(e) => e.key === 'Enter' && handleAddPosition()}
+                    placeholder="พิมพ์ชื่อตำแหน่งใหม่..."
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-red-800"
+                  />
+                  <button onClick={handleAddPosition} className="px-4 py-2 bg-red-800 text-white rounded-lg text-sm font-semibold hover:bg-red-900 transition-colors flex items-center gap-1 cursor-pointer">
+                    <Plus size={16} /> เพิ่ม
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-4 bg-gray-50/50">
+                  <div className="space-y-2">
+                    {settingsPositions.map((pos, idx) => (
+                      <div key={idx} className="flex justify-between items-center p-3 bg-white border border-gray-200 rounded-lg shadow-sm group hover:border-red-300 transition-colors">
+                        <span className="font-semibold text-gray-800 text-sm">{pos}</span>
+                        <button onClick={() => handleRemovePosition(idx)} className="text-gray-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer">
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    ))}
+                    {settingsPositions.length === 0 && <div className="text-center text-gray-500 py-10 text-sm">ไม่มีข้อมูลตำแหน่งงาน</div>}
+                  </div>
+                </div>
+              </div>
+
+              {/* ตั้งค่าหน่วยงาน/แผนก */}
+              <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden flex flex-col h-[500px]">
+                <div className="bg-blue-50 border-b border-blue-100 p-4">
+                  <h2 className="text-lg font-bold text-blue-800 flex items-center gap-2"><Users size={20} /> จัดการหน่วยงาน / แผนก</h2>
+                  <p className="text-sm text-blue-600 mt-1">ใช้สำหรับจำแนกผู้สมัครในตารางของเจ้าหน้าที่</p>
+                </div>
+                
+                <div className="p-4 border-b border-gray-200 flex gap-2">
+                  <input 
+                    type="text" 
+                    value={newDeptInput}
+                    onChange={(e) => setNewDeptInput(e.target.value)}
+                    onKeyPress={(e) => e.key === 'Enter' && handleAddDepartment()}
+                    placeholder="พิมพ์ชื่อหน่วยงานใหม่..."
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-800"
+                  />
+                  <button onClick={handleAddDepartment} className="px-4 py-2 bg-blue-700 text-white rounded-lg text-sm font-semibold hover:bg-blue-800 transition-colors flex items-center gap-1 cursor-pointer">
+                    <Plus size={16} /> เพิ่ม
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-4 bg-gray-50/50">
+                  <div className="space-y-2">
+                    {settingsDepartments.map((dept, idx) => (
+                      <div key={idx} className="flex justify-between items-center p-3 bg-white border border-gray-200 rounded-lg shadow-sm group hover:border-blue-300 transition-colors">
+                        <span className="font-semibold text-gray-800 text-sm">{dept}</span>
+                        <button onClick={() => handleRemoveDepartment(idx)} className="text-gray-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer">
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    ))}
+                    {settingsDepartments.length === 0 && <div className="text-center text-gray-500 py-10 text-sm">ไม่มีข้อมูลหน่วยงาน</div>}
+                  </div>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+          <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-3 md:p-4 shadow-[0_-4px_10px_-2px_rgba(0,0,0,0.1)] z-[9999] flex justify-between items-center px-4 md:px-8">
+            <div className="flex items-center gap-2 text-sm text-gray-500 font-medium">
+              <Info size={16} className="text-blue-600" />
+              <span className="hidden md:inline">การจัดการตำแหน่งและหน่วยงานจะถูกบันทึกอัตโนมัติ</span>
+            </div>
+            <div className="flex gap-3 w-full md:w-auto">
+              <button
+                type="button"
+                onClick={(e) => { e.preventDefault(); setView('admin'); }}
+                className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-6 py-2.5 bg-gray-800 text-white font-bold rounded-lg shadow-md hover:bg-gray-900 transition-colors cursor-pointer"
+              >
+                <ArrowLeft size={20} />
+                <span>กลับไปหน้าแดชบอร์ด</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </AppErrorBoundary>
+    );
+  }
+
+  // ==========================================
+  // โมดูลตารางข้อมูลผู้สมัคร (Admin Dashboard)
+  // ==========================================
+  if (view === 'admin') {
+    const stats = {
+      total: applications.length,
+      pending: applications.filter(app => !safeText(app.adminStatus) || safeText(app.adminStatus) === "รอนัดสัมภาษณ์").length,
+      interview: applications.filter(app => safeText(app.adminStatus) === "นัดสัมภาษณ์").length,
+      hired: applications.filter(app => safeText(app.adminStatus) === "รับเข้าทำงาน").length,
+    };
+
+    const thaiMonths = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    const chartData = [];
+    const today = new Date();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
+      chartData.push({
+        label: `${thaiMonths[d.getMonth()]} ${(d.getFullYear() + 543).toString().slice(-2)}`,
+        month: d.getMonth(),
+        year: d.getFullYear(),
+        count: 0
+      });
+    }
+
+    applications.forEach(app => {
+      if (app.submittedAt && app.submittedAt !== '-') {
+        const d = new Date(app.submittedAt);
+        if (!isNaN(d.getTime())) {
+          const appMonth = d.getMonth();
+          const appYear = d.getFullYear();
+          const dataPoint = chartData.find(item => item.month === appMonth && item.year === appYear);
+          if (dataPoint) {
+            dataPoint.count++;
+          }
+        }
+      }
+    });
+
+    const maxChartCount = Math.max(...chartData.map(d => d.count), 5); 
+    
+    // ใช้ข้อมูลหน่วยงานจากการตั้งค่ามารวมด้วยเพื่อให้สามารถกรองข้อมูลได้อย่างถูกต้อง
+    const uniqueDepartments = Array.from(new Set([
+      ...settingsDepartments, 
+      ...applications.map(app => safeText(app.adminDepartment)).filter(Boolean)
+    ]));
+    
+    const filteredApps = applications.filter(app => {
+      const searchPos = filterPosition.toLowerCase();
+      const posMatch = filterPosition === '' || 
+                       safeText(app.pos1).toLowerCase().includes(searchPos);
+      const deptMatch = filterDepartment === '' || safeText(app.adminDepartment) === filterDepartment;
+      
+      const appStatus = safeText(app.adminStatus) || "รอนัดสัมภาษณ์";
+      let statusMatch = filterStatus === '';
+      if (filterStatus !== '') {
+        if (filterStatus === 'อื่นๆ') {
+          statusMatch = appStatus.startsWith('อื่นๆ');
+        } else {
+          statusMatch = appStatus === filterStatus;
+        }
+      }
+
+      return posMatch && deptMatch && statusMatch;
+    });
+
+    return (
+      <AppErrorBoundary>
+        <div className="min-h-screen bg-gray-100 pb-24 font-sans selection:bg-red-200 selection:text-red-900">
+          <style dangerouslySetInnerHTML={{__html: `
+            @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap');
+            * { font-family: 'Sarabun', sans-serif !important; }
+          `}} />
+          
+          {toast.show && (
+            <div className={`fixed bottom-10 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-xl shadow-2xl z-[100] flex items-center gap-3 text-white transition-all duration-300 w-[90%] md:w-auto justify-center ${toast.type === 'success' ? 'bg-green-600' : toast.type === 'error' ? 'bg-red-600' : 'bg-gray-800'}`}>
+              {toast.type === 'success' ? <CheckCircle2 size={24} className="flex-shrink-0" /> : <AlertCircle size={24} className="flex-shrink-0" />}
+              <span className="font-semibold text-sm md:text-base text-center">{toast.message}</span>
+            </div>
+          )}
+
+          <header className="bg-red-800 text-white shadow-md sticky top-0 z-40">
+            <div className="max-w-[95%] mx-auto px-4 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-white rounded-full flex items-center justify-center font-bold text-red-800 text-xl shadow-inner">BMG</div>
+                <div>
+                  <h1 className="text-lg md:text-xl font-bold leading-tight">ระบบการจัดการข้อมูลผู้สมัคร</h1>
+                  <p className="text-xs md:text-sm text-red-200">สำหรับเจ้าหน้าที่ฝ่ายทรัพยากรบุคคล (HR)</p>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div className="max-w-[95%] mx-auto px-4 mt-8 pb-10">
+            
+            <div className="mb-8">
+              <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                <BarChart3 className="text-red-700" size={24} /> 
+                ภาพรวมข้อมูลผู้สมัคร (Dashboard)
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex items-center gap-4 transition-transform hover:-translate-y-1">
+                  <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                    <Users size={24} />
+                  </div>
+                  <div>
+                    <p className="text-sm text-gray-500 font-semibold mb-0.5">ผู้สมัครทั้งหมด</p>
+                    <p className="text-2xl font-bold text-gray-900 leading-none">{stats.total} <span className="text-sm font-medium text-gray-500">คน</span></p>
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex items-center gap-4 transition-transform hover:-translate-y-1">
+                  <div className="w-12 h-12 rounded-full bg-yellow-100 text-yellow-600 flex items-center justify-center shrink-0">
+                    <Clock size={24} />
+                  </div>
+                  <div>
+                    <p className="text-sm text-gray-500 font-semibold mb-0.5">รอนัดสัมภาษณ์</p>
+                    <p className="text-2xl font-bold text-gray-900 leading-none">{stats.pending} <span className="text-sm font-medium text-gray-500">คน</span></p>
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex items-center gap-4 transition-transform hover:-translate-y-1">
+                  <div className="w-12 h-12 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                    <UserCheck size={24} />
+                  </div>
+                  <div>
+                    <p className="text-sm text-gray-500 font-semibold mb-0.5">นัดสัมภาษณ์แล้ว</p>
+                    <p className="text-2xl font-bold text-gray-900 leading-none">{stats.interview} <span className="text-sm font-medium text-gray-500">คน</span></p>
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex items-center gap-4 transition-transform hover:-translate-y-1">
+                  <div className="w-12 h-12 rounded-full bg-green-100 text-green-600 flex items-center justify-center shrink-0">
+                    <CheckCircle2 size={24} />
+                  </div>
+                  <div>
+                    <p className="text-sm text-gray-500 font-semibold mb-0.5">รับเข้าทำงาน</p>
+                    <p className="text-2xl font-bold text-gray-900 leading-none">{stats.hired} <span className="text-sm font-medium text-gray-500">คน</span></p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-8">
+              <h3 className="text-lg font-bold text-gray-800 mb-6 flex items-center gap-2">
+                <BarChart3 className="text-red-700" size={20} />
+                สถิติผู้สมัครงาน 6 เดือนย้อนหลัง
+              </h3>
+              <div className="h-64 flex items-end justify-around gap-2 sm:gap-6 pt-4 pb-2 border-b border-gray-200">
+                {chartData.map((data, index) => {
+                  const heightPercent = maxChartCount === 0 ? 0 : (data.count / maxChartCount) * 100;
+                  return (
+                    <div key={index} className="flex flex-col items-center flex-1 w-full h-full justify-end group relative">
+                       <div className="absolute -top-10 opacity-0 group-hover:opacity-100 transition-opacity bg-gray-800 text-white text-xs py-1 px-2 rounded whitespace-nowrap z-10 pointer-events-none shadow-lg">
+                         {data.label}: {data.count} คน
+                       </div>
+                       
+                       <span className="text-xs font-bold text-red-800 mb-2">{data.count > 0 ? data.count : ''}</span>
+                       
+                       <div 
+                         className="w-full max-w-[50px] bg-red-100 hover:bg-red-200 transition-all rounded-t-md relative flex items-end justify-center cursor-pointer"
+                         style={{ height: `${heightPercent}%`, minHeight: data.count > 0 ? '4px' : '0' }}
+                       >
+                         <div className="absolute bottom-0 w-full bg-gradient-to-t from-red-800 to-red-600 rounded-t-md shadow-[inset_0px_-2px_4px_rgba(0,0,0,0.3)] transition-all group-hover:from-red-700 group-hover:to-red-500" style={{ height: '100%' }}></div>
+                       </div>
+                       
+                       <span className="text-[10px] sm:text-sm text-gray-600 mt-3 font-medium text-center">{data.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-md border border-gray-200 overflow-hidden">
+               <div className="bg-gray-50 border-b border-gray-200 p-4 flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
+                  <h2 className="text-lg font-bold text-gray-800 flex items-center gap-2"><ClipboardList className="text-red-700"/> รายชื่อผู้สมัครงานที่ส่งข้อมูลแล้ว</h2>
+                  
+                  <div className="flex flex-wrap items-center gap-2 lg:gap-3">
+                    <button 
+                      onClick={() => {
+                        showToast('สลับไปยังหน้าการตั้งค่า...', 'info');
+                        setView('settings');
+                      }} 
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-800 text-white hover:bg-gray-900 rounded-lg text-sm font-semibold transition-colors cursor-pointer mr-2"
+                    >
+                      <Settings size={16} /> ตั้งค่าระบบ
+                    </button>
+                    <input type="file" accept=".json" className="hidden" ref={fileInputRef} onChange={handleImportData} />
+                    <button 
+                      onClick={() => fileInputRef.current?.click()} 
+                      disabled={isImporting}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 rounded-lg text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <UploadCloud size={16} /> {isImporting ? 'กำลังนำเข้า...' : 'นำเข้าข้อมูล'}
+                    </button>
+                    <button 
+                      onClick={handleExportBackup} 
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 rounded-lg text-sm font-semibold transition-colors cursor-pointer"
+                    >
+                      <DownloadCloud size={16} /> สำรองข้อมูล (JSON)
+                    </button>
+                    <button 
+                      onClick={handleExportCSV} 
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 text-green-700 border border-green-200 hover:bg-green-100 rounded-lg text-sm font-semibold transition-colors cursor-pointer"
+                    >
+                      <FileSpreadsheet size={16} /> ส่งออก (CSV)
+                    </button>
+                    <div className="text-sm text-gray-500 font-medium whitespace-nowrap pl-2 border-l border-gray-300">แสดง: {filteredApps.length} จาก {applications.length} รายการ</div>
+                  </div>
+               </div>
+               
+               <div className="p-4 border-b border-gray-200 bg-white flex flex-col md:flex-row gap-4 items-end">
+                  <div className="flex-1 w-full">
+                    <label className="text-xs font-bold text-gray-600 mb-1 block">ค้นหาจากตำแหน่งที่สมัคร</label>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                      <input 
+                        type="text" 
+                        placeholder="พิมพ์ตำแหน่งที่ต้องการ..." 
+                        value={filterPosition}
+                        onChange={(e) => setFilterPosition(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-red-800"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex-1 w-full">
+                    <label className="text-xs font-bold text-gray-600 mb-1 block">กรองตามหน่วยงาน</label>
+                    <select 
+                      value={filterDepartment}
+                      onChange={(e) => setFilterDepartment(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-red-800 cursor-pointer"
+                    >
+                      <option value="">-- ทุกหน่วยงาน --</option>
+                      {uniqueDepartments.map((dept, idx) => (
+                        <option key={idx} value={dept}>{dept}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex-1 w-full">
+                    <label className="text-xs font-bold text-gray-600 mb-1 block">กรองตามสถานะ</label>
+                    <select 
+                      value={filterStatus}
+                      onChange={(e) => setFilterStatus(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-red-800 cursor-pointer"
+                    >
+                      <option value="">-- ทุกสถานะ --</option>
+                      <option value="รอนัดสัมภาษณ์">รอนัดสัมภาษณ์</option>
+                      <option value="นัดสัมภาษณ์">นัดสัมภาษณ์</option>
+                      <option value="ไม่ผ่านสัมภาษณ์">ไม่ผ่านสัมภาษณ์</option>
+                      <option value="รอยืนยันทำสัญญา">รอยืนยันทำสัญญา</option>
+                      <option value="ทำสัญญาแล้ว">ทำสัญญาแล้ว</option>
+                      <option value="รับเข้าทำงาน">รับเข้าทำงาน</option>
+                      <option value="Blacklist">Blacklist</option>
+                      <option value="อื่นๆ">อื่นๆ</option>
+                    </select>
+                  </div>
+                  <div className="w-full md:w-auto">
+                    <button 
+                      type="button" 
+                      onClick={() => { setFilterPosition(''); setFilterDepartment(''); setFilterStatus(''); }}
+                      className="w-full md:w-auto px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-lg text-sm transition-colors border border-gray-300 cursor-pointer"
+                    >
+                      ล้างตัวกรอง
+                    </button>
+                  </div>
+               </div>
+
+               <div className="p-0 overflow-x-auto">
+                 <table className="w-full text-left border-collapse whitespace-nowrap min-w-[1000px]">
+                   <thead className="bg-red-50 text-red-900 border-b border-red-100">
+                     <tr>
+                       <th className="p-4 font-bold text-sm">วันที่สมัคร</th>
+                       <th className="p-4 font-bold text-sm">เลขที่ใบสมัคร</th>
+                       <th className="p-4 font-bold text-sm">ชื่อ-นามสกุล</th>
+                       <th className="p-4 font-bold text-sm">ตำแหน่งที่สมัคร</th>
+                       <th className="p-4 font-bold text-sm">เบอร์โทรติดต่อ</th>
+                       <th className="p-4 font-bold text-sm">หน่วยงาน</th>
+                       <th className="p-4 font-bold text-sm">สถานะ</th>
+                       <th className="p-4 font-bold text-sm text-right">เงินเดือนที่ต้องการ</th>
+                       <th className="p-4 font-bold text-sm text-center">จัดการ</th>
+                     </tr>
+                   </thead>
+                   <tbody className="divide-y divide-gray-100">
+                     {isLoadingAdmin ? (
+                       <tr><td colSpan="9" className="p-8 text-center text-gray-500 font-medium">กำลังโหลดข้อมูล...</td></tr>
+                     ) : filteredApps.length === 0 ? (
+                       <tr><td colSpan="9" className="p-8 text-center text-gray-500 font-medium">ไม่พบข้อมูลผู้สมัครที่ค้นหา</td></tr>
+                     ) : filteredApps.map((app) => {
+                       const dateStr = formatDateTh(safeText(app.submittedAt));
+                       const appNo = safeText(app.appNumber) || '-';
+                       const fName = safeText(app.fullNameTh) || '-';
+                       const pos = safeText(app.pos1) || '-';
+                       const mobile = safeText(app.mobile) || '-';
+                       const salary = safeText(app.salary);
+                       
+                       return (
+                         <tr key={app.id} className="hover:bg-red-50/30 transition-colors">
+                           <td className="p-4 text-sm text-gray-600">{dateStr}</td>
+                           <td className="p-4 text-sm font-bold text-red-700">{appNo}</td>
+                           <td className="p-4 text-sm font-semibold text-gray-900">{fName}</td>
+                           <td className="p-4 text-sm text-gray-700">{pos}</td>
+                           <td className="p-4 text-sm text-gray-900">{mobile}</td>
+                           <td className="p-4 align-top">
+                              <AdminDeptCell app={app} onUpdate={handleAdminUpdate} />
+                           </td>
+                           <td className="p-4 align-top">
+                              <AdminStatusCell app={app} onUpdate={handleAdminUpdate} />
+                           </td>
+                           <td className="p-4 text-sm font-semibold text-gray-900 text-right">{salary && !isNaN(Number(salary)) ? Number(salary).toLocaleString() : salary || '-'} ฿</td>
+                           <td className="p-4 text-center align-top">
+                             <button 
+                               type="button"
+                               onClick={(e) => { 
+                                 e.preventDefault();
+                                 showToast('กำลังสลับไปหน้าดูรายละเอียด...', 'info'); 
+                                 setSelectedApp(app); 
+                                 setView('preview'); 
+                               }}
+                               className="inline-flex items-center justify-center p-2 bg-red-100 text-red-700 hover:bg-red-800 hover:text-white rounded-lg transition-colors mt-0.5 cursor-pointer"
+                               title="ดูรายละเอียด / ดาวน์โหลด PDF"
+                             >
+                               <Search size={18} />
+                             </button>
+                           </td>
+                         </tr>
+                       );
+                     })}
+                   </tbody>
+                 </table>
+               </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-3 md:p-4 shadow-[0_-4px_10px_-2px_rgba(0,0,0,0.1)] z-[9999] flex justify-between items-center px-4 md:px-8">
+          <div className="flex items-center gap-2 text-sm text-gray-500 font-medium">
+            <Info size={16} className="text-blue-600" />
+            <span className="hidden md:inline">โหมดจัดการรายชื่อผู้สมัคร</span>
+          </div>
+          <div className="flex gap-3 w-full md:w-auto">
+            <button
+              type="button"
+              onClick={(e) => { e.preventDefault(); setView('form'); }}
+              className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-6 py-2.5 bg-red-800 text-white font-bold rounded-lg shadow-md hover:bg-red-900 transition-colors cursor-pointer"
+            >
+              <ArrowLeft size={20} />
+              <span>กลับไปหน้าฟอร์มสมัครงาน</span>
+            </button>
+          </div>
+        </div>
+      </AppErrorBoundary>
+    );
+  }
+
+  // ==========================================
+  // คอมโพเนนต์หน้าฟอร์ม และ โหมด Preview PDF
+  // ==========================================
+  return (
+    <div className={`min-h-screen pb-24 font-sans selection:bg-red-200 selection:text-red-900 ${isPdfMode ? 'bg-white' : 'bg-gray-100'}`}>
+      
+      <style dangerouslySetInnerHTML={{__html: `
+        * {
+          font-family: 'Sarabun', 'Prompt', 'Tahoma', 'Leelawadee UI', sans-serif !important;
+        }
+        input, textarea, select {
+          line-height: 1.5;
+        }
+        
+        /* ==========================================
+           OPTIMIZED PDF & PRINT STYLES (A4 794x1122)
+           ========================================== */
+        .bmg-print-page {
+          width: 794px !important;
+          height: 1122px !important;
+          padding: 24px 38px !important;
+          box-sizing: border-box !important;
+          background-color: #ffffff !important;
+          color: #000000 !important;
+          position: relative !important;
+          display: flex !important;
+          flex-direction: column !important;
+          justify-content: space-between !important;
+          overflow: hidden !important;
+        }
+
+        .bmg-print-page .page-header {
+          height: 64px !important;
+          border-bottom: 2px solid #000000 !important;
+          padding-bottom: 6px !important;
+          margin-bottom: 12px !important;
+        }
+
+        .bmg-print-page .page-header h1 {
+          font-size: 18px !important;
+          font-weight: bold !important;
+          color: #000000 !important;
+        }
+
+        .bmg-print-page .page-header h2 {
+          font-size: 13px !important;
+          font-weight: bold !important;
+          color: #111827 !important;
+        }
+
+        .bmg-print-page .page-header p {
+          font-size: 10px !important;
+          color: #374151 !important;
+        }
+
+        .bmg-print-page .page-header span {
+          font-size: 9px !important;
+          color: #374151 !important;
+        }
+
+        .bmg-print-page .content-container {
+          flex: 1 !important;
+          max-height: 965px !important; 
+          display: flex !important;
+          flex-direction: column !important;
+          gap: 14px !important; 
+          overflow: hidden !important;
+        }
+
+        .bmg-print-page .page-footer {
+          height: 32px !important;
+          border-top: 1.5px solid #000000 !important;
+          padding-top: 6px !important;
+          margin-top: auto !important;
+        }
+
+        .bmg-print-page .page-footer p {
+          font-size: 10px !important;
+          font-weight: bold !important;
+          color: #111827 !important;
+        }
+
+        /* Section Overrides in PDF */
+        .bmg-print-page section {
+          border: 1px solid #4b5563 !important;
+          padding: 10px 14px !important; 
+          margin-bottom: 0px !important;
+          border-radius: 6px !important;
+          background: #ffffff !important;
+        }
+
+        .bmg-print-page section > div:first-child {
+          border-bottom: 1.5px solid #000000 !important;
+          padding-bottom: 4px !important;
+          margin-bottom: 10px !important;
+          display: flex !important;
+          align-items: center !important;
+        }
+
+        .bmg-print-page section h3 {
+          font-size: 13px !important; 
+          font-weight: bold !important;
+          color: #000000 !important;
+          text-transform: uppercase !important;
+        }
+
+        /* Compact inputs for PDF */
+        .bmg-print-page .pdf-input-line {
+          border-bottom: 1.2px solid #374151 !important; 
+          min-height: 24px !important; 
+          font-size: 13px !important; 
+          padding: 1px 4px 4px 4px !important; 
+          color: #000000 !important;
+          display: inline-block !important;
+          width: 100% !important;
+          box-sizing: border-box !important;
+          line-height: 1.5 !important; 
+          vertical-align: bottom !important;
+        }
+
+        .bmg-print-page label {
+          font-size: 11px !important; 
+          font-weight: bold !important;
+          color: #111827 !important;
+          margin-bottom: 2px !important;
+        }
+
+        /* Tables styling in PDF */
+        .bmg-print-page table {
+          width: 100% !important;
+          border-collapse: collapse !important;
+          margin-top: 4px !important;
+          margin-bottom: 4px !important;
+        }
+
+        .bmg-print-page th {
+          background-color: #f3f4f6 !important;
+          color: #000000 !important;
+          font-weight: bold !important;
+          font-size: 10px !important;
+          padding: 5px 6px !important; 
+          border: 1px solid #4b5563 !important;
+          text-align: center !important;
+        }
+
+        .bmg-print-page td {
+          padding: 4px 6px !important; 
+          font-size: 11px !important;
+          border: 1px solid #4b5563 !important;
+          height: 22px !important;
+        }
+
+        /* Radio Groups in PDF */
+        .bmg-print-page .flex-wrap {
+          gap: 4px 12px !important;
+        }
+
+        /* Grids spacing in PDF */
+        .bmg-print-page .grid {
+          gap: 6px 12px !important; 
+        }
+
+        .bmg-print-page .agreement-text p {
+          font-size: 11px !important; 
+          line-height: 1.4 !important;
+          margin-bottom: 6px !important;
+        }
+      `}} />
+
+      {toast.show && (
+        <div className={`fixed bottom-24 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-xl shadow-2xl z-[100] flex items-center gap-3 text-white transition-all duration-300 w-[90%] md:w-auto justify-center print:hidden ${toast.type === 'success' ? 'bg-green-600' : toast.type === 'error' ? 'bg-red-600' : 'bg-gray-800'}`}>
+          {toast.type === 'success' ? <CheckCircle2 size={24} className="flex-shrink-0" /> : <AlertCircle size={24} className="flex-shrink-0" />}
+          <span className="font-semibold text-sm md:text-base text-center">{toast.message}</span>
+        </div>
+      )}
+
+      {!isPdfMode && (
+        <header className="bg-red-800 text-white shadow-md relative z-[9999]">
+          <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              {companyProfile.logoUrl ? (
+                <div className="w-10 h-10 bg-white rounded-full flex items-center justify-center shadow-inner overflow-hidden">
+                  <img src={companyProfile.logoUrl} alt="Logo" className="w-full h-full object-contain p-1" />
+                </div>
+              ) : (
+                <div className="w-10 h-10 bg-white rounded-full flex items-center justify-center font-bold text-red-800 text-xl shadow-inner">BMG</div>
+              )}
+              <div>
+                <h1 className="text-lg md:text-xl font-bold leading-tight">{companyProfile.companyName || 'บริษัท เบสท์ มิลเลี่ยน กรุ๊ป จำกัด'}</h1>
+                <p className="text-xs md:text-sm text-red-200">
+                  {view === 'preview' ? 'โหมดแก้ไขและดูเอกสารสมัครงาน' : 'ระบบรับสมัครงานออนไลน์ (Application for Employment)'}
+                </p>
+              </div>
+            </div>
+            
+            <div className="flex items-center gap-4">
+              <div className="text-xs text-red-200 text-right hidden md:block">
+                <div className="font-bold text-white text-sm mb-0.5">เลขที่ใบสมัคร: {appNumber || 'กำลังสร้าง...'}</div>
+                FM-HR-01 Rev.03<br/>ประกาศใช้ 03/06/63
+              </div>
+            </div>
+          </div>
+        </header>
+      )}
+
+      {/* เพิ่มส่วนประกาศรับสมัครงานก่อนแบบฟอร์ม (ถ้ามีการตั้งค่าไว้) */}
+      {view === 'form' && companyProfile.announcement && !isPdfMode && (
+        <div className="max-w-5xl mx-auto px-4 mt-6">
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex gap-3 text-blue-900 text-sm shadow-sm">
+            <Info className="shrink-0 text-blue-600 mt-0.5" size={20} />
+            <p className="leading-relaxed whitespace-pre-line">{companyProfile.announcement}</p>
+          </div>
+        </div>
+      )}
+
+      <SettingsContext.Provider value={{ positions: settingsPositions, departments: settingsDepartments, companyProfile }}>
+        <PdfContext.Provider value={{ isPdfMode, pdfData }}>
+          <div ref={pdfWrapperRef} id="pdf-wrapper" className={isPdfMode ? "w-[794px] min-w-[794px] m-0 bg-white text-black pdf-font box-border" : "max-w-5xl mx-auto px-4 mt-8"}>
+            
+            <form ref={formRef} onSubmit={(e) => e.preventDefault()}>
+              <fieldset disabled={isGenerating} className="border-0 p-0 m-0 min-w-0">
+
+                {/* ======================= หน้าที่ 1 (ประวัติส่วนตัว + ตําแหน่งที่สนใจ + ประวัติการศึกษา) ======================= */}
+                <PrintPage>
+                  <div className={`${isPdfMode ? "mb-4 border border-gray-600 p-3 rounded-none" : "bg-gradient-to-r from-red-800 to-red-900 rounded-2xl shadow-lg p-6 mb-8 text-white"}`}>
+                    <h2 className={isPdfMode ? "text-[12px] font-bold text-black uppercase mb-1.5" : "text-lg font-semibold mb-4 text-red-50"}>ตำแหน่งที่สนใจสมัคร</h2>
+                    <div className={`grid ${isPdfMode ? 'grid-cols-2 gap-4' : 'grid-cols-1 md:grid-cols-2 gap-6'}`}>
+                      <PositionSelect name="pos1" label="ตำแหน่งที่ต้องการ" />
+                      <div>
+                        <label className={isPdfMode ? "text-[11px] font-bold text-black mb-0.5 block" : "text-sm font-medium text-red-100 mb-1.5 block"}>เงินเดือนที่ต้องการ (บาท/เดือน)</label>
+                        <PdfField type="number" name="salary" className="w-full px-3 py-2 bg-white/10 border border-white/20 rounded-lg text-white focus:bg-white focus:text-red-900" pdfClassName="w-full border-b-[1.5px] border-gray-500 py-0.5 text-[13px]" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <SectionCard title="Personal Information (ประวัติส่วนตัว)" icon={User}>
+                    <div className={`grid ${isPdfMode ? 'grid-cols-4 gap-x-4 gap-y-2' : 'grid-cols-1 md:grid-cols-4 gap-x-6 gap-y-5'}`}>
+                      <AppInput label="ชื่อ-นามสกุล (TH)" name="fullNameTh" className={isPdfMode ? 'col-span-3' : 'md:col-span-3'} required />
+                      <AppInput label="ชื่อเล่น" name="nickname" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      
+                      <AppInput label="ที่อยู่ปัจจุบันเลขที่" name="addressNo" className={isPdfMode ? 'col-span-2' : 'md:col-span-2'} />
+                      <AppInput label="หมู่ที่" name="moo" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      
+                      <ThaiAddressSection />
+                      
+                      <AppInput label="โทรศัพท์" name="tel" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="มือถือ" name="mobile" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} required />
+                      <AppInput label="อีเมล" name="email" type="email" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="ID Line" name="lineId" className={isPdfMode ? 'col-span-2' : 'md:col-span-2'} />
+                      
+                      <DobAgeSection />
+                      
+                      <AppRadioGroup label="เพศ" name="gender" options={['ชาย', 'หญิง']} className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="ศาสนา" name="religion" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      
+                      <AppInput label="เชื้อชาติ" name="race" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="สัญชาติ" name="nationality" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="เลขบัตร ปชช." name="idCard" className={isPdfMode ? 'col-span-2' : 'md:col-span-2'} required />
+                      
+                      <AppInput label="บัตรหมดอายุ" name="idCardExpire" type="date" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="ส่วนสูง (ซม.)" name="height" type="number" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="น้ำหนัก (กก.)" name="weight" type="number" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="ที่อยู่ตามทะเบียนบ้าน" name="homeAddress" className={isPdfMode ? 'col-span-4' : 'md:col-span-4'} />
+                    </div>
+
+                    <div className={`grid ${isPdfMode ? 'grid-cols-2 gap-4 mt-3 border border-gray-400 p-2.5 rounded-none' : 'grid-cols-1 md:grid-cols-2 gap-6 mt-8 p-4 bg-gray-50 rounded-xl border border-gray-100'}`}>
+                      <AppRadioGroup label="สถานภาพสมรส" name="marital_status" options={['โสด', 'แต่งงานแล้ว', 'หม้าย', 'แยกกันอยู่']} />
+                      <AppRadioGroup label="สถานภาพทางทหาร" name="military_status" options={['เกณฑ์ทหารแล้ว', 'ยังไม่ได้รับการเกณฑ์', 'ได้รับการยกเว้น']} />
+                    </div>
+                  </SectionCard>
+
+                  <SectionCard title="Education (ประวัติการศึกษา)" icon={GraduationCap}>
+                    <div className={`overflow-x-auto ${isPdfMode ? '' : 'rounded-lg border border-gray-200'}`}>
+                      <table className={`w-full text-left border-collapse ${isPdfMode ? 'text-[11px]' : 'text-sm'}`}>
+                        <thead className={`${isPdfMode ? 'bg-gray-100 text-black border border-gray-600' : 'bg-gray-50 text-gray-700'} uppercase font-bold text-[10px]`}>
+                          <tr>
+                            <th className={`${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>ระดับการศึกษา (Level)</th>
+                            <th className={`${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>สถาบันการศึกษา (Institution)</th>
+                            <th className={`${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>สาขาวิชา/วิชาเอก (Major)</th>
+                            <th className={`w-20 text-center ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>ปีที่สำเร็จ</th>
+                            <th className={`w-20 text-center ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>เกรดเฉลี่ย</th>
+                          </tr>
+                        </thead>
+                        <tbody className={isPdfMode ? '' : 'divide-y divide-gray-200'}>
+                          {['มัธยมศึกษาตอนปลาย', 'ปวช. (Vocational)', 'ปวท. / ปวส. (Diploma)', 'ปริญญาตรี (Bachelor Degree)', 'สูงกว่าปริญญาตรี / อื่นๆ'].map((level, idx) => {
+                            const keys = ['highschool', 'vocational', 'diploma', 'bachelor', 'master'];
+                            const key = keys[idx];
+                            return (
+                              <tr key={idx} className={isPdfMode ? '' : 'bg-white hover:bg-gray-50'}>
+                                <td className={`font-semibold text-gray-900 ${isPdfMode ? 'border border-gray-600 p-1' : 'px-4 py-2'}`}>{level}</td>
+                                <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`edu_${key}_inst`} className="w-full bg-transparent px-1 py-1" pdfClassName="w-full px-1" /></td>
+                                <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`edu_${key}_major`} className="w-full bg-transparent px-1 py-1" pdfClassName="w-full px-1" /></td>
+                                <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`edu_${key}_year`} className="w-full bg-transparent text-center" pdfClassName="w-full text-center" /></td>
+                                <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`edu_${key}_gpa`} className="w-full bg-transparent text-center" pdfClassName="w-full text-center" /></td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </SectionCard>
+                </PrintPage>
+
+                {/* ======================= หน้าที่ 2 (การทำงาน + ภาษา + ความสามารถพิเศษ) ======================= */}
+                <PrintPage>
+                  <SectionCard title="Working Experience (ประวัติการทำงาน)" icon={Briefcase}>
+                    <div className={`overflow-x-auto ${isPdfMode ? 'mb-2' : 'rounded-lg border border-gray-200 mb-6'}`}>
+                      <table className={`w-full text-left border-collapse ${isPdfMode ? 'text-[11px]' : 'text-sm'}`}>
+                        <thead className={`${isPdfMode ? 'bg-gray-100 text-black border border-gray-600' : 'bg-gray-50 text-gray-700'} uppercase font-bold text-[10px]`}>
+                          <tr>
+                            <th className={`min-w-[120px] ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>สถานที่ทำงาน (Company)</th>
+                            <th className={`w-24 text-center ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>ระยะเวลา</th>
+                            <th className={`min-w-[100px] ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>ตำแหน่ง</th>
+                            <th className={`min-w-[140px] ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>ลักษณะงาน</th>
+                            <th className={`w-20 text-right ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>เงินเดือน</th>
+                            <th className={`min-w-[100px] ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`}>เหตุที่ออก</th>
+                          </tr>
+                        </thead>
+                        <tbody className={isPdfMode ? '' : 'divide-y divide-gray-200'}>
+                          {[1, 2, 3].map((row) => (
+                            <tr key={row} className={isPdfMode ? '' : 'bg-white hover:bg-gray-50'}>
+                              <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`work_${row}_company`} className="w-full bg-transparent px-1 py-1" pdfClassName="w-full px-1" /></td>
+                              <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`work_${row}_duration`} placeholder="ดด/ปป-ดด/ปป" className="w-full bg-transparent text-center" pdfClassName="w-full text-center text-[10px]" /></td>
+                              <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`work_${row}_position`} className="w-full bg-transparent px-1 py-1" pdfClassName="w-full px-1" /></td>
+                              <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`work_${row}_desc`} className="w-full bg-transparent px-1 py-1" pdfClassName="w-full px-1" /></td>
+                              <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`work_${row}_salary`} className="w-full bg-transparent text-right" pdfClassName="w-full text-right" /></td>
+                              <td className={isPdfMode ? "border border-gray-600 p-1" : "p-1"}><PdfField name={`work_${row}_reason`} className="w-full bg-transparent px-1 py-1" pdfClassName="w-full px-1" /></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className={`grid ${isPdfMode ? 'grid-cols-2 gap-4' : 'grid-cols-1 md:grid-cols-2 gap-5'}`}>
+                      <AppInput label="ที่อยู่บริษัท/นายจ้างล่าสุด" name="lastEmpAddress" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                      <AppInput label="รายละเอียดที่อยู่ / เบอร์โทร" name="lastEmpContact" className={isPdfMode ? 'col-span-1' : 'md:col-span-1'} />
+                    </div>
+                  </SectionCard>
+
+                  <SectionCard title="Language Ability (ความสามารถทางภาษา)" icon={Languages}>
+                    <div className={`overflow-x-auto ${isPdfMode ? '' : 'rounded-lg border border-gray-200'}`}>
+                      <table className={`w-full text-center border-collapse ${isPdfMode ? 'text-[11px]' : 'text-sm'}`}>
+                        <thead className={`${isPdfMode ? 'bg-gray-100 text-black border border-gray-600' : 'bg-gray-50 text-gray-700'} uppercase font-bold text-[10px]`}>
+                          <tr>
+                            <th className={`text-left ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3 border-b'}`} rowSpan={2}>ภาษา (Language)</th>
+                            <th className={`${isPdfMode ? 'border border-gray-600 p-0.5' : 'px-4 py-2 border-b border-l'}`} colSpan={3}>พูด (Speaking)</th>
+                            <th className={`${isPdfMode ? 'border border-gray-600 p-0.5' : 'px-4 py-2 border-b border-l'}`} colSpan={3}>เขียน (Writing)</th>
+                            <th className={`${isPdfMode ? 'border border-gray-600 p-0.5' : 'px-4 py-2 border-b border-l'}`} colSpan={3}>อ่าน (Reading)</th>
+                          </tr>
+                          <tr className={isPdfMode ? 'bg-gray-100 text-black text-[9px]' : 'bg-gray-100 text-gray-600'}>
+                            {['พูด', 'เขียน', 'อ่าน'].map((_, i) => (
+                              <React.Fragment key={i}>
+                                <th className={`font-semibold ${isPdfMode ? 'border border-gray-600 p-1' : 'px-2 py-2 border-b border-l'}`}>ดี</th>
+                                <th className={`font-semibold ${isPdfMode ? 'border border-gray-600 p-1' : 'px-2 py-2 border-b'}`}>กลาง</th>
+                                <th className={`font-semibold ${isPdfMode ? 'border border-gray-600 p-1' : 'px-2 py-2 border-b'}`}>พอใช้</th>
+                              </React.Fragment>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className={isPdfMode ? '' : 'divide-y divide-gray-200'}>
+                          {['ภาษาไทย (Thai)', 'ภาษาอังกฤษ (English)'].map((lang, idx) => {
+                            const prefix = idx === 0 ? 'th' : 'eng';
+                            return (
+                              <tr key={idx} className={isPdfMode ? '' : 'bg-white hover:bg-red-50/50'}>
+                                <td className={`text-left font-semibold text-gray-900 ${isPdfMode ? 'border border-gray-600 p-1.5' : 'px-4 py-3'}`}>{lang}</td>
+                                {['speak', 'write', 'read'].map((skill) => (
+                                  ['ดี', 'กลาง', 'พอใช้'].map((level, lvlIdx) => (
+                                    <td key={`${skill}_${level}`} className={isPdfMode ? "border border-gray-600 p-1" : `p-2 ${lvlIdx === 0 ? 'border-l' : ''}`}>
+                                      <PdfRadio name={`lang_${prefix}_${skill}`} value={level} className="w-4 h-4 text-red-800 accent-red-800" pdfClassName="mx-auto" />
+                                    </td>
+                                  ))
+                                ))}
+                              </tr>
+                            )
+                          })}
+                          <tr className={isPdfMode ? '' : 'bg-white hover:bg-red-50/50'}>
+                            <td className={`text-left flex items-center gap-2 ${isPdfMode ? 'border border-gray-600 p-1' : 'px-4 py-3'}`}>
+                              <span className="font-semibold text-gray-900 whitespace-nowrap">อื่นๆ (Other):</span> 
+                              <PdfField name="lang_other_name" className="w-full px-2 py-1 bg-gray-50 border border-gray-300 rounded focus:ring-1 focus:ring-red-800 outline-none" pdfClassName="w-full px-1 border-b-[1.5px] border-gray-600" />
+                            </td>
+                            {['speak', 'write', 'read'].map((skill) => (
+                              ['ดี', 'กลาง', 'พอใช้'].map((level, lvlIdx) => (
+                                <td key={`other_${skill}_${level}`} className={isPdfMode ? "border border-gray-600 p-1" : `p-2 ${lvlIdx === 0 ? 'border-l' : ''}`}>
+                                  <PdfRadio name={`lang_other_${skill}`} value={level} className="w-4 h-4 text-red-800 accent-red-800" pdfClassName="mx-auto" />
+                                </td>
+                              ))
+                            ))}
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </SectionCard>
+
+                  <SectionCard title="Special Ability & Others (ความสามารถพิเศษและคำถาม)" icon={Star}>
+                    <div className={`grid ${isPdfMode ? 'grid-cols-2 gap-4 mb-2' : 'grid-cols-1 md:grid-cols-2 gap-8 mb-4'}`}>
+                      <div className={isPdfMode ? "space-y-2" : "space-y-6"}>
+                        <div className={`${isPdfMode ? 'border border-gray-400 p-2 rounded-none' : 'bg-gray-50 p-4 rounded-xl border border-gray-200'}`}>
+                          <span className="font-bold text-gray-900 block mb-1 text-[11px] md:text-sm">ทักษะคอมพิวเตอร์:</span>
+                          <div className={`flex flex-col gap-1.5 ${isPdfMode ? 'text-[11px]' : 'text-sm'}`}>
+                            <label className="flex items-center gap-2 cursor-pointer group">
+                              <PdfRadio name="computer_skill" value="ไม่ได้" className="w-4 h-4 text-red-800 accent-red-800" /> 
+                              <span className="text-gray-900">ไม่ได้</span>
+                            </label>
+                            <label className="flex items-center flex-wrap gap-2 cursor-pointer group">
+                              <PdfRadio name="computer_skill" value="ได้" className="w-4 h-4 text-red-800 accent-red-800" /> 
+                              <span className="text-gray-900">ได้</span>
+                              <span className="text-gray-600 ml-1">(พิมพ์ไทย</span> 
+                              <PdfField name="type_th" className="w-12 px-1 py-1 border border-gray-300 rounded text-center outline-none" pdfClassName="w-10 border-b-[1.5px] border-gray-600 text-center py-0.5 inline-block" /> 
+                              <span className="text-gray-600">คำ/นาที | พิมพ์อังกฤษ</span>
+                              <PdfField name="type_eng" className="w-12 px-1 py-1 border border-gray-300 rounded text-center outline-none" pdfClassName="w-10 border-b-[1.5px] border-gray-600 text-center py-0.5 inline-block" /> 
+                              <span className="text-gray-600">คำ/นาที)</span>
+                            </label>
+                          </div>
+                        </div>
+                        
+                        <div className={`${isPdfMode ? 'border border-gray-400 p-2 rounded-none' : 'bg-gray-50 p-4 rounded-xl border border-gray-200'}`}>
+                          <span className="font-bold text-gray-900 block mb-1 text-[11px] md:text-sm">การขับขี่รถยนต์:</span>
+                          <div className={`flex flex-col gap-1.5 ${isPdfMode ? 'text-[11px]' : 'text-sm'}`}>
+                            <label className="flex items-center gap-2 cursor-pointer group">
+                              <PdfRadio name="driving_skill" value="ไม่ได้" className="w-4 h-4 text-red-800 accent-red-800" /> 
+                              <span className="text-gray-900">ไม่ได้</span>
+                            </label>
+                            <label className="flex items-center flex-wrap gap-2 cursor-pointer group">
+                              <PdfRadio name="driving_skill" value="ได้" className="w-4 h-4 text-red-800 accent-red-800" /> 
+                              <span className="text-gray-900">ได้</span>
+                              <span className="text-gray-600 ml-1">(ใบขับขี่เลขที่</span> 
+                              <PdfField name="driving_license" className="w-40 px-2 py-1 border border-gray-300 rounded outline-none" pdfClassName="w-32 border-b-[1.5px] border-gray-600 px-1 py-0.5 inline-block" />
+                              <span className="text-gray-600">)</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className={isPdfMode ? "space-y-2" : "space-y-5"}>
+                        <AppInput label="งานอดิเรก (Hobbies)" name="hobbies" />
+                        <AppInput label="ความรู้พิเศษ / มาตรฐานฝีมือแรงงาน" name="special_cert" />
+                      </div>
+                    </div>
+
+                    <div className={`grid ${isPdfMode ? 'grid-cols-2 gap-2 text-[11px] border border-gray-400 p-2.5 rounded-none' : 'text-sm bg-red-50/30 p-5 rounded-xl border border-red-100'}`}>
+                      {[
+                        { id: 'q1', text: '1. สามารถปฏิบัติงานเป็นกะได้ (Work in shifts):' },
+                        { id: 'q2', text: '2. สามารถไปปฏิบัติงานต่างจังหวัดได้ (Travel):' },
+                        { id: 'q3', text: '3. ยินยอมปรับเปลี่ยนตำแหน่งงานตามเหมาะสม:' },
+                        { id: 'q4', text: '4. เคยป่วยหนักหรือมีโรคติดต่อร้ายแรงหรือไม่:' }
+                      ].map((q, idx) => (
+                        <div key={idx} className="flex flex-col border-b border-gray-300 pb-1.5 last:border-0">
+                          <span className="font-semibold text-gray-900 block mb-1">{q.text}</span>
+                          <div className="flex gap-4">
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <PdfRadio name={q.id} value="ได้" />
+                              <span>ได้ / ยินยอม / ไม่เคย</span>
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <PdfRadio name={q.id} value="ไม่ได้" />
+                              <span>ไม่ได้ / ไม่ยินยอม / เคย</span>
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </SectionCard>
+                </PrintPage>
+
+                {/* ======================= หน้าที่ 3 (ติดต่อฉุกเฉิน + ลายเซ็น) ======================= */}
+                <PrintPage>
+                  <SectionCard title="Emergency Contact (บุคคลติดต่อกรณีฉุกเฉิน)" icon={Phone}>
+                    <div className={`grid ${isPdfMode ? 'grid-cols-2 gap-4' : 'grid-cols-1 md:grid-cols-2 gap-6'}`}>
+                      <div className={`${isPdfMode ? 'border border-gray-400 p-2.5 rounded-none' : 'bg-gray-50 p-4 rounded-xl border border-gray-200'}`}>
+                        <h4 className="font-bold text-gray-900 border-l-2 border-red-800 pl-1.5 mb-2 text-xs">ผู้ติดต่อคนที่ 1</h4>
+                        <div className="grid grid-cols-2 gap-2">
+                          <AppInput label="ชื่อ-สกุล" name="em1_name" className="col-span-2" />
+                          <AppInput label="ความสัมพันธ์" name="em1_rel" />
+                          <AppInput label="โทรศัพท์" name="em1_tel" />
+                          <AppInput label="ที่อยู่" name="em1_addr" className="col-span-2" />
+                        </div>
+                      </div>
+                      
+                      <div className={`${isPdfMode ? 'border border-gray-400 p-2.5 rounded-none' : 'bg-gray-50 p-4 rounded-xl border border-gray-200'}`}>
+                        <h4 className="font-bold text-gray-900 border-l-2 border-red-800 pl-1.5 mb-2 text-xs">ผู้ติดต่อคนที่ 2</h4>
+                        <div className="grid grid-cols-2 gap-2">
+                          <AppInput label="ชื่อ-สกุล" name="em2_name" className="col-span-2" />
+                          <AppInput label="ความสัมพันธ์" name="em2_rel" />
+                          <AppInput label="โทรศัพท์" name="em2_tel" />
+                          <AppInput label="ที่อยู่" name="em2_addr" className="col-span-2" />
+                        </div>
+                      </div>
+                    </div>
+                  </SectionCard>
+
+                  <SectionCard title="Agreement & Certification (ข้อตกลงและลายเซ็น)" icon={FileSignature}>
+                    <div className={`${isPdfMode ? 'agreement-text space-y-1 mb-2 text-left' : 'bg-red-50 p-4 rounded-xl text-sm text-red-900 space-y-2 mb-6 border border-red-200'}`}>
+                      <p className="text-black">
+                        <span className="font-bold">1.</span> ยินยอมให้บริษัทตรวจสอบประวัติอาชญากรและยอมรับว่าหากพบภายหลังว่ามีประวัติจะถูกเลิกจ้างทันทีโดยไม่ได้รับค่าชดเชย <span className="text-gray-500 font-normal text-[10px]">(I allow checking criminal record and accept immediate termination if found.)</span>
+                      </p>
+                      <p className="text-black">
+                        <span className="font-bold">2.</span> ข้อความทั้งหมดในใบสมัครนี้เป็นความจริง หากไม่เป็นจริงบริษัทมีสิทธิ์ที่จะเลิกจ้างทันทีโดยไม่ต้องจ่ายชดเชย <span className="text-gray-500 font-normal text-[10px]">(I certify all statements given are true. If untrue, Company can terminate immediately.)</span>
+                      </p>
+                    </div>
+
+                    <div className="flex justify-between items-center px-10 mt-4">
+                      <div className="flex flex-col items-center">
+                        <div className="w-48 border-b border-gray-600 h-6"></div>
+                        <p className="text-[10px] font-bold text-gray-800 mt-1">ลายมือชื่อผู้สมัคร (Applicant Signature)</p>
+                      </div>
+                      
+                      <div className="flex items-center gap-1.5 text-gray-900 text-[11px] font-semibold">
+                        <span>วันที่ (Date)</span>
+                        <PdfField name="sig_d" className="border border-gray-300 rounded w-10 text-center" pdfClassName="border-b border-gray-600 w-8 inline-block text-center" placeholder="DD" />
+                        <span>/</span>
+                        <PdfField name="sig_m" className="border border-gray-300 rounded w-10 text-center" pdfClassName="border-b border-gray-600 w-8 inline-block text-center" placeholder="MM" />
+                        <span>/</span>
+                        <PdfField name="sig_y" className="border border-gray-300 rounded w-14 text-center" pdfClassName="border-b border-gray-600 w-12 inline-block text-center" placeholder="YYYY" />
+                      </div>
+                    </div>
+                  </SectionCard>
+                </PrintPage>
+
+              </fieldset>
+            </form>
+          </div>
+        </PdfContext.Provider>
+      </SettingsContext.Provider>
+
+      {/* Sticky Bottom Action Bar */}
+      <div className="fixed bottom-0 w-full bg-white border-t border-gray-200 p-3 md:p-4 shadow-[0_-4px_10px_-2px_rgba(0,0,0,0.1)] z-[9999] print:hidden flex justify-between items-center px-4 md:px-8">
+        <div className="flex items-center gap-2 text-sm text-gray-500 font-medium">
+          {view === 'form' ? (
+             <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setShowAdminLogin(true);
+                }}
+                className="flex items-center gap-2 px-4 py-2 bg-gray-100 hover:bg-gray-200 border border-gray-300 text-gray-800 rounded-lg font-bold transition-colors cursor-pointer shadow-sm"
+             >
+                <ClipboardList size={18} className="text-red-700" />
+                <span className="hidden md:inline">สำหรับเจ้าหน้าที่ (ดูรายชื่อ)</span>
+             </button>
+          ) : (
+             <>
+               <Info size={16} className="text-blue-600" />
+               <span className="hidden md:inline">โหมดแก้ไขและดูเอกสารสมัครงาน (สามารถบันทึกหรือพิมพ์เป็น PDF ได้)</span>
+             </>
+          )}
+        </div>
+        <div className="flex gap-3 w-full md:w-auto">
+          {view === 'form' && (
+            <>
+              <button
+                type="button"
+                onClick={handleClear}
+                className="px-4 py-2.5 bg-gray-100 text-gray-700 font-semibold rounded-lg hover:bg-gray-200 transition-colors hidden md:block cursor-pointer"
+              >
+                ล้างข้อมูล
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={isSaving || isGenerating}
+                className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-6 py-2.5 bg-gray-700 text-white font-bold rounded-lg shadow-md hover:bg-gray-800 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Save size={20} />
+                <span>{isSaving ? 'กำลังบันทึก...' : 'บันทึกร่าง (Save)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={isGenerating || isSaving}
+                className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-6 py-2.5 bg-red-800 text-white font-bold rounded-lg shadow-md hover:bg-red-900 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Send size={20} />
+                <span>{isGenerating ? 'กำลังส่ง...' : 'ส่งใบสมัครงาน'}</span>
+              </button>
+            </>
+          )}
+          {view === 'preview' && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => { e.preventDefault(); setView('admin'); }}
+                className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-4 py-2.5 bg-gray-600 text-white font-bold rounded-lg shadow-md hover:bg-gray-700 transition-colors cursor-pointer"
+              >
+                <ArrowLeft size={20} />
+                <span className="hidden sm:inline">กลับไปหน้ารายชื่อ</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleUpdateApplication}
+                disabled={isSaving || isGenerating}
+                className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-6 py-2.5 bg-emerald-600 text-white font-bold rounded-lg shadow-md hover:bg-emerald-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Edit3 size={20} />
+                <span>{isSaving ? 'กำลังบันทึก...' : 'บันทึกการแก้ไข (Save Edits)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPDF}
+                disabled={isGenerating || isSaving}
+                className="flex-1 md:flex-none flex items-center justify-center space-x-2 px-6 py-2.5 bg-red-800 text-white font-bold rounded-lg shadow-md hover:bg-red-900 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Printer size={20} />
+                <span>{isGenerating ? 'กำลังสร้าง PDF...' : 'พิมพ์ / บันทึก PDF'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* โมดูล ยืนยันรหัสผ่านเพื่อเข้าสู่ระบบเจ้าหน้าที่ (Admin Login Modal) */}
+      {showAdminLogin && (
+        <div className="fixed inset-0 bg-black/60 z-[10000] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-200">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                <UserCheck className="text-red-800" size={24} /> ยืนยันตัวตนเจ้าหน้าที่
+              </h3>
+              <button 
+                onClick={() => { setShowAdminLogin(false); setAdminPassword(''); setLoginError(''); }} 
+                className="text-gray-400 hover:text-red-600 transition-colors p-1"
+              >
+                X
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 mb-5 leading-relaxed">กรุณาระบุรหัสผ่านผู้ดูแลระบบเพื่อเข้าสู่โหมดจัดการข้อมูลผู้สมัครงาน</p>
+            
+            <div className="mb-5">
+              <input 
+                type="password" 
+                value={adminPassword}
+                onChange={(e) => { setAdminPassword(e.target.value); setLoginError(''); }}
+                onKeyPress={(e) => e.key === 'Enter' && handleAdminLogin()}
+                placeholder="รหัสผ่าน..." 
+                className={`w-full px-4 py-2.5 border ${loginError ? 'border-red-500 ring-1 ring-red-500' : 'border-gray-300'} rounded-lg focus:ring-2 focus:ring-red-800 focus:outline-none text-gray-900`}
+                autoFocus
+              />
+              {loginError && <p className="text-red-600 text-xs mt-2 font-semibold">{loginError}</p>}
+            </div>
+            
+            <div className="flex gap-2 justify-end">
+              <button 
+                onClick={() => { setShowAdminLogin(false); setAdminPassword(''); setLoginError(''); }}
+                className="px-4 py-2 text-sm font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button 
+                onClick={handleAdminLogin}
+                className="px-4 py-2 text-sm font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg shadow-md transition-colors cursor-pointer"
+              >
+                เข้าสู่ระบบ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <JobApplicationForm />
+    </AppErrorBoundary>
+  );
+}
